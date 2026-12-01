@@ -840,10 +840,19 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
 
     private func showDownloadsPopover() {
         let downloads = tabs.profile.downloads
-        let popover = DownloadsPopover(downloads: downloads) { [weak self] id in
-            guard let webView = self?.tab?.webView else { return } // no page to start it from
-            downloads.retry(id, in: webView)
-        }
+        // Resume and Retry start from the current page, so with no tab they do nothing.
+        let popover = DownloadsPopover(downloads: downloads, actions: DownloadActions(
+            pause: { downloads.pause($0) },
+            resume: { [weak self] id in
+                guard let webView = self?.tab?.webView else { return }
+                downloads.resume(id, in: webView)
+            },
+            cancel: { downloads.cancel($0) },
+            retry: { [weak self] id in
+                guard let webView = self?.tab?.webView else { return }
+                downloads.retry(id, in: webView)
+            }
+        ))
         showPopover(popover, from: rail.downloadsButton)
     }
 

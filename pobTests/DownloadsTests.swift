@@ -1518,7 +1518,7 @@ final class DownloadRecorder: NSObject, WKDownloadDelegate {
         tab.webView.startDownload(using: URLRequest(url: server.url("/a.bin"))) { downloads.track($0) }
         #expect(await within { downloads.items.first?.state == .finished })
 
-        let popover = DownloadsPopover(downloads: downloads) { _ in }
+        let popover = DownloadsPopover(downloads: downloads)
         _ = popover.view
         #expect(texts(in: popover.view).contains("a.bin"))
         popover.viewWillAppear()
@@ -1536,7 +1536,7 @@ final class DownloadRecorder: NSObject, WKDownloadDelegate {
     }
 
     @Test func emptyPopoverSaysSo() {
-        let popover = DownloadsPopover(downloads: Downloads(directory: FileManager.default.temporaryDirectory)) { _ in }
+        let popover = DownloadsPopover(downloads: Downloads(directory: FileManager.default.temporaryDirectory))
         _ = popover.view
         #expect(texts(in: popover.view).contains("No downloads yet"))
     }
@@ -1552,7 +1552,7 @@ final class DownloadRecorder: NSObject, WKDownloadDelegate {
         }
         #expect(await within { downloads.items.count == 14 && downloads.items.allSatisfy { $0.state == .finished } })
 
-        let popover = DownloadsPopover(downloads: downloads) { _ in }
+        let popover = DownloadsPopover(downloads: downloads)
         _ = popover.view
         popover.view.layoutSubtreeIfNeeded()
         let scroll = try #require(scrollView(in: popover.view))
@@ -1568,11 +1568,297 @@ final class DownloadRecorder: NSObject, WKDownloadDelegate {
         allowDownloads(downloads)
         tab.webView.startDownload(using: URLRequest(url: server.url("/u.bin"))) { downloads.track($0) }
         #expect(await within { downloads.items.first?.state == .running })
-        let popover = DownloadsPopover(downloads: downloads) { _ in }
+        let popover = DownloadsPopover(downloads: downloads)
         _ = popover.view
         func bar(in view: NSView) -> NSProgressIndicator? {
             (view as? NSProgressIndicator) ?? view.subviews.lazy.compactMap(bar(in:)).first
         }
         #expect(try #require(bar(in: popover.view)).isIndeterminate)
+    }
+
+    /// The buttons anywhere in the popover.
+    func allButtons(in popover: DownloadsPopover) -> [NSButton] {
+        popover.view.subviewsDeep.compactMap { $0 as? NSButton }
+    }
+
+    /// The label showing this text.
+    func labelShowing(_ text: String, in popover: DownloadsPopover) -> NSTextField? {
+        popover.view.subviewsDeep.compactMap { $0 as? NSTextField }.first { $0.stringValue == text }
+    }
+
+    func firstBar(in popover: DownloadsPopover) -> NSProgressIndicator? {
+        popover.view.subviewsDeep.compactMap { $0 as? NSProgressIndicator }.first
+    }
+
+    @Test func aRunningRowShowsItsDetailAndLabelledPauseAndCancelIcons() async throws {
+        let server = try await server(["/f.bin": .stall(sent: Data(count: 500), length: 1000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        _ = try await startTracked(server.url("/f.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 500 })
+
+        let popover = DownloadsPopover(downloads: downloads)
+        _ = popover.view
+        let detail = DownloadText.detail(downloads.items[0], now: downloads.now())
+        #expect(texts(in: popover.view).contains(detail))
+        let buttons = allButtons(in: popover)
+        let pause = try #require(buttons.first { $0.accessibilityLabel() == "Pause f.bin" })
+        #expect(pause.toolTip == "Pause")
+        let cancel = try #require(buttons.first { $0.accessibilityLabel() == "Cancel f.bin" })
+        #expect(cancel.toolTip == "Cancel")
+        #expect(buttons.allSatisfy { $0 is HoverButton })
+        #expect(try #require(firstBar(in: popover)).accessibilityValue() as? String == detail)
+        #expect(try #require(labelShowing(detail, in: popover)).toolTip == detail)
+    }
+
+    @Test func theIconsCallTheirActionsWithTheRowsID() async throws {
+        let server = try await server(["/f.bin": .stall(sent: Data(count: 500), length: 1000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        let id = try await startTracked(server.url("/f.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 500 })
+
+        var paused: [UUID] = []
+        var cancelled: [UUID] = []
+        let popover = DownloadsPopover(downloads: downloads, actions: DownloadActions(pause: { paused.append($0) }, cancel: { cancelled.append($0) }))
+        _ = popover.view
+        let buttons = allButtons(in: popover)
+        try #require(buttons.first { $0.accessibilityLabel() == "Pause f.bin" }).performClick(nil)
+        try #require(buttons.first { $0.accessibilityLabel() == "Cancel f.bin" }).performClick(nil)
+        #expect(paused == [id])
+        #expect(cancelled == [id])
+    }
+
+    @Test func aPausedRowShowsAFrozenBarWithResumeAndCancel() async throws {
+        let server = try await server(["/f.bin": .stall(sent: Data(count: 500), length: 1000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        let id = try await startTracked(server.url("/f.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 500 })
+        downloads.pause(id)
+        #expect(await within { downloads.items.first?.state == .paused })
+
+        var resumed: [UUID] = []
+        let popover = DownloadsPopover(downloads: downloads, actions: DownloadActions(resume: { resumed.append($0) }))
+        _ = popover.view
+        let detail = DownloadText.detail(downloads.items[0], now: downloads.now())
+        #expect(detail.hasPrefix("Paused · "))
+        #expect(texts(in: popover.view).contains(detail))
+        let bar = try #require(firstBar(in: popover))
+        #expect(!bar.isIndeterminate)
+        #expect(bar.doubleValue == 0.5)
+        let buttons = allButtons(in: popover)
+        #expect(!buttons.contains { $0.accessibilityLabel() == "Pause f.bin" })
+        #expect(buttons.contains { $0.accessibilityLabel() == "Cancel f.bin" })
+        let resume = try #require(buttons.first { $0.accessibilityLabel() == "Resume f.bin" })
+        #expect(resume.toolTip == "Resume")
+        resume.performClick(nil)
+        #expect(resumed == [id])
+    }
+
+    @Test func finishedFailedAndCancelledRowsShowTheirDetail() async throws {
+        let server = try await server([
+            "/a.bin": .body(Data("a".utf8), headers: Self.binary),
+            "/b.bin": .stall(sent: Data(count: 500), length: 1000),
+            "/c.bin": .stall(sent: Data(count: 500), length: 1000),
+        ])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        // One at a time, so that the drop only hits /b.bin.
+        tab.webView.startDownload(using: URLRequest(url: server.url("/a.bin"))) { downloads.track($0) }
+        #expect(await within { downloads.items.first?.state == .finished })
+        tab.webView.startDownload(using: URLRequest(url: server.url("/b.bin"))) { downloads.track($0) }
+        #expect(await within { downloads.items.count == 2 && downloads.items[1].bytesReceived == 500 })
+        server.dropConnections()
+        #expect(await within { downloads.items[1].state == .failed })
+        tab.webView.startDownload(using: URLRequest(url: server.url("/c.bin"))) { downloads.track($0) }
+        #expect(await within { downloads.items.count == 3 })
+        downloads.cancel(downloads.items[2].id)
+        #expect(await within { downloads.items[2].state == .cancelled })
+
+        let popover = DownloadsPopover(downloads: downloads)
+        _ = popover.view
+        let shown = texts(in: popover.view)
+        for item in downloads.items {
+            #expect(shown.contains(DownloadText.detail(item, now: downloads.now())), "\(item.state)")
+        }
+        #expect(DownloadText.detail(downloads.items[0], now: downloads.now()).contains("127.0.0.1"))
+        let buttons = allButtons(in: popover)
+        #expect(buttons.filter { $0.title == "Show in Finder" }.count == 1)
+        #expect(buttons.filter { $0.title == "Retry" }.count == 2)
+    }
+
+    @Test func aProgressUpdateChangesTheDetailLineWithoutARebuild() async throws {
+        let server = try await server(["/f.bin": .stall(sent: Data(count: 500), length: 1000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        let id = try await startTracked(server.url("/f.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 500 })
+
+        let popover = DownloadsPopover(downloads: downloads)
+        _ = popover.view
+        let bar = try #require(firstBar(in: popover))
+        let label = try #require(labelShowing(DownloadText.detail(downloads.items[0], now: downloads.now()), in: popover))
+
+        downloads.updateProgress(id, received: 750, total: 1000)
+        popover.refresh()
+
+        let views = popover.view.subviewsDeep
+        #expect(views.contains { $0 === bar })
+        #expect(views.contains { $0 === label })
+        let detail = DownloadText.detail(downloads.items[0], now: downloads.now())
+        #expect(label.stringValue == detail)
+        #expect(label.toolTip == detail)
+        #expect(label.stringValue.contains("75%"))
+        #expect(bar.doubleValue == 0.75)
+        #expect(bar.accessibilityValue() as? String == label.stringValue)
+    }
+
+    @Test func theTickerRunsOnlyWhileOpenAndSomethingIsRunning() async throws {
+        let server = try await server(["/f.bin": .stall(sent: Data(count: 500), length: 1000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        let id = try await startTracked(server.url("/f.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 500 })
+
+        let popover = DownloadsPopover(downloads: downloads)
+        _ = popover.view
+        #expect(!popover.isTicking)
+        popover.viewWillAppear()
+        #expect(popover.isTicking)
+        popover.viewWillDisappear()
+        #expect(!popover.isTicking)
+        popover.viewWillAppear()
+        #expect(popover.isTicking)
+
+        downloads.pause(id)
+        #expect(await within { !popover.isTicking }) // the state change reaches it through onChange
+        popover.viewWillDisappear()
+    }
+
+    @Test func withNothingRunningTheTickerNeverStarts() async throws {
+        let server = try await server(["/a.bin": .body(Data("a".utf8), headers: Self.binary)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        _ = try await startTracked(server.url("/a.bin"), in: tab)
+        #expect(await within { downloads.items.first?.state == .finished })
+
+        let popover = DownloadsPopover(downloads: downloads)
+        _ = popover.view
+        popover.viewWillAppear()
+        #expect(!popover.isTicking)
+        popover.viewWillDisappear()
+    }
+
+    @Test func aStalledDownloadSaysSoOnTheNextTick() async throws {
+        let server = try await server(["/f.bin": .stall(sent: Data(count: 500), length: 1000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        var clock = Date(timeIntervalSince1970: 1_000)
+        downloads.now = { clock }
+        _ = try await startTracked(server.url("/f.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 500 })
+
+        let popover = DownloadsPopover(downloads: downloads)
+        _ = popover.view
+        popover.viewWillAppear()
+        #expect(!texts(in: popover.view).contains { $0.hasSuffix("· Stalled") })
+
+        clock += 6 // no change to the model, so only the ticker can show it
+        #expect(await within(seconds: 3) { texts(in: popover.view).contains { $0.hasSuffix("· Stalled") } })
+        popover.viewWillDisappear()
+    }
+
+    @Test func aLongDetailLineStaysOneLineWithItsFullTextInItsTooltip() async throws {
+        let server = try await server(["/f.bin": .stall(sent: Data(count: 500), length: 1000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        var clock = Date(timeIntervalSince1970: 1_000)
+        downloads.now = { clock }
+        let id = try await startTracked(server.url("/f.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 500 })
+        // About 851 kB/s, with over an hour left.
+        downloads.updateProgress(id, received: 1_230_000_000, total: 4_560_000_000)
+        clock += 1
+        downloads.updateProgress(id, received: 1_230_850_692, total: 4_560_000_000)
+
+        let popover = DownloadsPopover(downloads: downloads)
+        _ = popover.view
+        popover.view.layoutSubtreeIfNeeded()
+        let detail = DownloadText.detail(downloads.items[0], now: downloads.now())
+        #expect(detail.contains("h") && detail.contains("min left"))
+        let line = try #require(labelShowing(detail, in: popover))
+        #expect(line.toolTip == detail)
+        #expect(line.maximumNumberOfLines == 1)
+        #expect(line.lineBreakMode == .byTruncatingTail)
+        #expect(line.frame.width <= 300 - 28)
+        #expect(popover.preferredContentSize.width == 300)
+    }
+
+    @Test func theWindowsPopoverPausesAndResumesThroughTheActiveTab() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tabs = TabManager(profile: .temporary(), keepsSpare: false)
+        let tab = tabs.newTab(nil, activate: true)
+        let downloads = tabs.profile.downloads
+        allowDownloads(downloads)
+        let controller = WindowController(appearance: testAppearance(), tabs: tabs)
+        let id = try await startTracked(server.url("/r.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 40_000 })
+
+        controller.rail.downloadsButton.performClick(nil)
+        let popover = try #require(controller.openPopover?.contentViewController as? DownloadsPopover)
+        popover.actions.pause(id)
+        #expect(await within { downloads.items.first?.state == .paused })
+        server.routes["/r.bin"] = .ranged(Self.payload, stallAt: nil)
+        popover.actions.resume(id)
+        #expect(await within { downloads.items.first?.state == .finished })
+        #expect(try Data(contentsOf: downloads.items[0].destination) == Self.payload)
+    }
+
+    @Test func withNoTabResumeAndRetryDoNothing() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tabs = TabManager(profile: .temporary(), keepsSpare: false)
+        let downloads = tabs.profile.downloads
+        allowDownloads(downloads)
+        let controller = WindowController(appearance: testAppearance(), tabs: tabs)
+        #expect(controller.tab == nil)
+        let page = Tab(profile: tabs.profile)
+        let id = try await startTracked(server.url("/r.bin"), in: page)
+        #expect(await within { downloads.items.first?.bytesReceived == 40_000 })
+
+        controller.rail.downloadsButton.performClick(nil)
+        let popover = try #require(controller.openPopover?.contentViewController as? DownloadsPopover)
+        popover.actions.pause(id)
+        #expect(await within { downloads.items.first?.state == .paused })
+        popover.actions.resume(id)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(downloads.items.first?.state == .paused)
+
+        popover.actions.cancel(id)
+        #expect(await within { downloads.items.first?.state == .cancelled })
+        popover.actions.retry(id)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(downloads.items.count == 1)
+        #expect(downloads.items.first?.state == .cancelled)
     }
 }
