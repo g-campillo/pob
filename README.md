@@ -58,6 +58,7 @@ pob is a personal browser for one Mac. It is not notarized, and it has no auto-u
 - **Session restore.** Windows and tabs come back after a quit or a crash. At launch, only the active tab loads.
 - **Light on memory.** Background tabs slow down, then pause, then release their web view. A tab in a call stays live.
 - **The usual tools.** Find in page, print, zoom for each site, and camera, microphone and location prompts that pob remembers for each site.
+- **Downloads you can follow.** Each download shows its size, progress, speed and time left, and says when it stalls. Pause, resume or cancel it from the downloads list.
 - **Default browser.** pob can open links from other apps.
 
 ## Speed
