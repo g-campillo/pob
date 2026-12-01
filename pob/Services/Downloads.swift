@@ -201,6 +201,27 @@ final class Downloads: NSObject, WKDownloadDelegate {
         }
     }
 
+    /// At quit nothing can finish a download, and the list is gone at the next launch. So this stops every download, and
+    /// deletes the partial files of the running and paused ones. Only a file a download wrote bytes to goes.
+    /// WebKit's answers to the cancels may never come, so nothing waits for them.
+    func discardUnfinished() {
+        var wrote: Set<UUID> = []
+        for entry in running.values {
+            entry.download.cancel { _ in }
+            if entry.download.progress.completedUnitCount > 0 { wrote.insert(entry.id) }
+        }
+        running = [:] // so a late answer or failure finds nothing
+        for index in items.indices where [.running, .paused].contains(items[index].state) {
+            discardPartialFile(of: items[index], wroteBytes: wrote.contains(items[index].id) || items[index].bytesReceived > 0)
+            claimed.remove(items[index].destination)
+            items[index].state = .cancelled
+            items[index].bytesPerSecond = nil
+        }
+        resumeData = [:]
+        meters = [:]
+        notify()
+    }
+
     /// A free name in the folder, kept from other downloads that haven't written yet.
     func destination(for suggestedFilename: String) -> URL {
         let url = Self.safeDestination(directory: directory, suggestedFilename: suggestedFilename, taken: claimed)

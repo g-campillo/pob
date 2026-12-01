@@ -1399,6 +1399,105 @@ final class DownloadRecorder: NSObject, WKDownloadDelegate {
         #expect(!downloads.items[0].isStalled(at: clock))
     }
 
+    // MARK: Quitting
+
+    @Test func quittingDeletesThePartialFilesOfRunningAndPausedDownloadsAndKeepsFinishedOnes() async throws {
+        let server = try await server([
+            "/done.bin": .body(Data("done".utf8), headers: Self.binary),
+            "/run.bin": .stall(sent: Data(count: 4_000), length: 100_000),
+            "/p.bin": .ranged(Self.payload, stallAt: 40_000),
+        ])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        func row(_ name: String) -> DownloadItem? { downloads.items.first { $0.filename == name } }
+
+        tab.webView.startDownload(using: URLRequest(url: server.url("/done.bin"))) { downloads.track($0) }
+        #expect(await within { row("done.bin")?.state == .finished })
+        tab.webView.startDownload(using: URLRequest(url: server.url("/run.bin"))) { downloads.track($0) }
+        #expect(await within { (row("run.bin")?.bytesReceived ?? 0) > 0 })
+        let running = try #require(row("run.bin")).destination
+        #expect(await within { FileManager.default.fileExists(atPath: running.path) })
+        tab.webView.startDownload(using: URLRequest(url: server.url("/p.bin"))) { downloads.track($0) }
+        #expect(await within { row("p.bin")?.bytesReceived == 40_000 })
+        let paused = try #require(row("p.bin"))
+        downloads.pause(paused.id)
+        #expect(await within { row("p.bin")?.state == .paused })
+        let done = try #require(row("done.bin")).destination
+
+        downloads.discardUnfinished()
+
+        #expect(!FileManager.default.fileExists(atPath: running.path))
+        #expect(!FileManager.default.fileExists(atPath: paused.destination.path))
+        #expect(try String(contentsOf: done, encoding: .utf8) == "done")
+        #expect(downloads.items.map(\.state) == [.finished, .cancelled, .cancelled])
+        #expect(downloads.items.count == 3)
+
+        try await Task.sleep(for: .milliseconds(500)) // WebKit's late answers change nothing
+        #expect(!FileManager.default.fileExists(atPath: running.path))
+        #expect(downloads.items.count == 3)
+        #expect(downloads.items.map(\.state) == [.finished, .cancelled, .cancelled])
+        #expect(downloads.destination(for: "run.bin").lastPathComponent == "run.bin") // the name was released
+    }
+
+    @Test func quittingLeavesAFileTheDownloadNeverWroteTo() async throws {
+        let server = try await server(["/e.bin": .stall(sent: Data(), length: 1_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        tab.webView.startDownload(using: URLRequest(url: server.url("/e.bin"))) { downloads.track($0) }
+        #expect(await within { downloads.items.first?.state == .running })
+        try await Task.sleep(for: .milliseconds(300))
+        let item = try #require(downloads.items.first)
+        #expect(item.bytesReceived == 0)
+
+        try Data("mine".utf8).write(to: item.destination)
+        downloads.discardUnfinished()
+
+        // WebKit may have made or emptied the file itself, so only that it's still there counts.
+        #expect(FileManager.default.fileExists(atPath: item.destination.path))
+        #expect(downloads.items.first?.state == .cancelled)
+    }
+
+    @Test func quittingStopsDownloadsInEveryPreparedProfileIncludingPrivateOnes() async throws {
+        let server = try await server([
+            "/a.bin": .stall(sent: Data(count: 4_000), length: 100_000),
+            "/p.bin": .stall(sent: Data(count: 4_000), length: 100_000),
+        ])
+        defer { server.stop() }
+        let a = Profile.temporary(id: Profile.initialID)
+        let app = AppController()
+        app.profiles = ProfileList(file: JSONFile(url: a.directory.appending(path: "profiles.json")))
+        app.makeProfile = { _ in a }
+        app.profile = a
+        app.appearance = testAppearance()
+        app.openWindow(restoring: nil, in: a)
+        app.openWindow(restoring: nil, in: .makePrivate(from: a))
+        try #require(app.windows.count == 2)
+        #expect(app.windows[1].tabs.profile.isPrivate)
+
+        var partials: [URL] = []
+        for (window, path) in zip(app.windows, ["/a.bin", "/p.bin"]) {
+            let downloads = window.tabs.profile.downloads
+            allowDownloads(downloads)
+            let tab = window.tabs.newTab(nil, activate: true)
+            tab.webView.startDownload(using: URLRequest(url: server.url(path))) { downloads.track($0) }
+            // Only a file with bytes counted goes, and WebKit can make the file before the count arrives.
+            #expect(await within { (downloads.items.first?.bytesReceived ?? 0) > 0 })
+            let partial = try #require(downloads.items.first).destination
+            #expect(await within { FileManager.default.fileExists(atPath: partial.path) })
+            partials.append(partial)
+        }
+
+        app.applicationWillTerminate(Notification(name: NSApplication.willTerminateNotification))
+
+        #expect(partials.count == 2)
+        for partial in partials { #expect(!FileManager.default.fileExists(atPath: partial.path), "\(partial.lastPathComponent)") }
+        #expect(app.windows.map { $0.tabs.profile.downloads.items.first?.state } == [.cancelled, .cancelled])
+    }
+
     // MARK: Chrome
 
     @Test func railHasALabelledDownloadsButton() {

@@ -127,8 +127,10 @@ final class AppController: NSObject, NSApplicationDelegate {
         restoreSession()
     }
 
-    /// A test run has no windows, so saving here would blank the real session.
+    /// A test run has no windows, so saving here would blank the real session. Downloads stop in any run, because a
+    /// test run's profiles are temporary.
     func applicationWillTerminate(_ notification: Notification) {
+        discardUnfinishedDownloads()
         guard !Self.isRunningTests else { return }
         saveAllSessions()
     }
@@ -138,6 +140,12 @@ final class AppController: NSObject, NSApplicationDelegate {
         for profile in preparedProfiles where !profile.isPrivate {
             profile.session.save(sessionSnapshot(of: profile))
         }
+    }
+
+    /// Nothing can finish a download once pob quits, so every prepared profile's downloads stop and leave no partial files.
+    /// Private profiles are prepared too, so their downloads are covered.
+    func discardUnfinishedDownloads() {
+        for profile in preparedProfiles { profile.downloads.discardUnfinished() }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
