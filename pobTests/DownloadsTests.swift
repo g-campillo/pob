@@ -10,6 +10,10 @@ final class LocalServer {
         case body(Data, headers: [String: String] = [:])
         /// Promises `length` bytes (none promised when nil), sends `sent`, then stays silent until `dropConnections()`.
         case stall(sent: Data, length: Int?)
+        /// Honours Range as resume needs, with the validators WebKit wants before it hands back resume data. Sends from the
+        /// asked offset (0 with no Range) up to `stallAt`, then stays silent until `dropConnections()`. With `stallAt` nil or
+        /// not past the offset, it sends the rest and closes. A Range past the end gets 416.
+        case ranged(Data, stallAt: Int?)
         case redirect(to: String)
         /// Closes the connection with no response.
         case hangUp
@@ -18,6 +22,8 @@ final class LocalServer {
     }
 
     var routes: [String: Reply] = [:]
+    /// The raw text of every request, in order.
+    private(set) var requests: [String] = []
     private(set) var port: UInt16 = 0
     private var listener: NWListener?
     private var connections: [NWConnection] = []
@@ -46,6 +52,15 @@ final class LocalServer {
 
     func url(_ path: String) -> URL { URL(string: "http://127.0.0.1:\(port)\(path)")! }
 
+    /// A request header's value, by case-insensitive name.
+    static func header(_ name: String, in request: String) -> String? {
+        for line in request.components(separatedBy: "\r\n") {
+            let parts = line.split(separator: ":", maxSplits: 1)
+            if parts.count == 2, parts[0].lowercased() == name.lowercased() { return parts[1].trimmingCharacters(in: .whitespaces) }
+        }
+        return nil
+    }
+
     func dropConnections() {
         let open = connections
         connections = []
@@ -71,12 +86,13 @@ final class LocalServer {
             MainActor.assumeIsolated {
                 let request = String(decoding: data ?? Data(), as: UTF8.self)
                 let path = request.split(separator: " ").dropFirst().first.map(String.init) ?? "/"
-                self.reply(to: connection, path: path)
+                self.requests.append(request)
+                self.reply(to: connection, path: path, request: request)
             }
         }
     }
 
-    private func reply(to connection: NWConnection, path: String) {
+    private func reply(to connection: NWConnection, path: String, request: String) {
         var head = "HTTP/1.1 200 OK\r\nConnection: close\r\n"
         switch routes[path] {
         case .body(let body, let headers)?:
@@ -94,6 +110,27 @@ final class LocalServer {
             if let length { head += "Content-Length: \(length)\r\n" }
             head += "\r\n"
             connection.send(content: Data(head.utf8) + sent, completion: .idempotent)
+        case .ranged(let body, let stallAt)?:
+            let asked = Self.header("Range", in: request).flatMap { range in
+                range.hasPrefix("bytes=") ? Int(range.dropFirst(6).prefix { $0 != "-" }) : nil
+            }
+            let start = asked ?? 0
+            guard start < body.count else {
+                connection.send(content: Data("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */\(body.count)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { _ in
+                    MainActor.assumeIsolated { self.close(connection) }
+                })
+                return
+            }
+            var answer = asked == nil ? "HTTP/1.1 200 OK\r\n" : "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes \(start)-\(body.count - 1)/\(body.count)\r\n"
+            answer += "Accept-Ranges: bytes\r\nETag: \"pob-test\"\r\nLast-Modified: Mon, 02 Nov 2026 10:00:00 GMT\r\n"
+            answer += "Content-Type: application/octet-stream\r\nConnection: close\r\nContent-Length: \(body.count - start)\r\n\r\n"
+            if let stallAt, stallAt > start, stallAt < body.count {
+                connection.send(content: Data(answer.utf8) + body[start..<stallAt], completion: .idempotent)
+            } else {
+                connection.send(content: Data(answer.utf8) + body[start...], completion: .contentProcessed { _ in
+                    MainActor.assumeIsolated { self.close(connection) }
+                })
+            }
         case .hangUp?:
             close(connection)
         case .status(let code)?:
@@ -135,6 +172,23 @@ final class Asked {
             return answer
         }
     }
+}
+
+/// Stands in for Downloads when a test watches WebKit itself. It answers with one file and remembers what WebKit said.
+final class DownloadRecorder: NSObject, WKDownloadDelegate {
+    let destination: URL
+    private(set) var askedForDestination = 0
+    private(set) var finished = 0
+    private(set) var failures: [NSError] = []
+    init(destination: URL) { self.destination = destination }
+
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String,
+                  completionHandler: @escaping @MainActor (URL?) -> Void) {
+        askedForDestination += 1
+        completionHandler(destination)
+    }
+    func downloadDidFinish(_ download: WKDownload) { finished += 1 }
+    func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) { failures.append(error as NSError) }
 }
 
 @Suite(.timeLimit(.minutes(1))) struct DownloadsTests {
@@ -437,6 +491,196 @@ final class Asked {
         #expect(await within { opener.profile.downloads.items.first?.state == .finished })
         #expect(await within { tabs.activeTab === opener })
         #expect(tabs.list.records.count == 1)
+    }
+
+    // MARK: What WebKit does
+
+    // Pause, resume and cancel lean on these. A failure means WebKit changed: read the facts in the plan before changing pob.
+
+    /// 100 000 bytes that differ along their length, so a hole or an overlap shows.
+    static let payload = Data((0..<100_000).map { UInt8($0 % 251) })
+
+    func fileSize(_ url: URL) -> Int64? {
+        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value
+    }
+
+    /// Starts a download straight into the recorder's file, and hands it back once its count reaches bytes.
+    func start(_ url: URL, in webView: WKWebView, _ recorder: DownloadRecorder, until bytes: Int64) async throws -> WKDownload {
+        var started: WKDownload?
+        webView.startDownload(using: URLRequest(url: url)) { $0.delegate = recorder; started = $0 }
+        #expect(await within { started?.progress.completedUnitCount == bytes })
+        return try #require(started)
+    }
+
+    /// The data WebKit hands back for a cancel.
+    func cancel(_ download: WKDownload) async -> Data? {
+        await withCheckedContinuation { continuation in download.cancel { continuation.resume(returning: $0) } }
+    }
+
+    /// Resumes into the recorder. Hands back the new download, and its count when WebKit handed it over.
+    func resume(_ data: Data, in webView: WKWebView, _ recorder: DownloadRecorder) async throws -> (download: WKDownload, countAtStart: Int64) {
+        var resumed: (WKDownload, Int64)?
+        webView.resumeDownload(fromResumeData: data) { $0.delegate = recorder; resumed = ($0, $0.progress.completedUnitCount) }
+        #expect(await within { resumed != nil })
+        let (download, count) = try #require(resumed)
+        return (download, count)
+    }
+
+    @Test func webKitCancelHandsBackResumeDataAndLeavesThePartialFile() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let recorder = DownloadRecorder(destination: try directory().appending(path: "r.bin"))
+        let download = try await start(server.url("/r.bin"), in: tab.webView, recorder, until: 40_000)
+        #expect(download.progress.totalUnitCount == 100_000)
+        #expect(fileSize(recorder.destination) == 40_000)
+
+        #expect(await cancel(download) != nil)
+
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(fileSize(recorder.destination) == 40_000)
+        #expect(recorder.failures.isEmpty)
+        #expect(recorder.finished == 0)
+    }
+
+    @Test func webKitHasNoResumeDataWithoutRangeSupportAndStillLeavesThePartialFile() async throws {
+        let server = try await server(["/r.bin": .stall(sent: Self.payload.prefix(40_000), length: 100_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let recorder = DownloadRecorder(destination: try directory().appending(path: "r.bin"))
+        let download = try await start(server.url("/r.bin"), in: tab.webView, recorder, until: 40_000)
+
+        #expect(await cancel(download) == nil)
+
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(fileSize(recorder.destination) == 40_000)
+        #expect(recorder.failures.isEmpty)
+    }
+
+    @Test func webKitResumesIntoTheSameFileWithoutAskingWhere() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let recorder = DownloadRecorder(destination: try directory().appending(path: "r.bin"))
+        let download = try await start(server.url("/r.bin"), in: tab.webView, recorder, until: 40_000)
+        let data = try #require(await cancel(download))
+
+        // The route still stalls at 40 000, which isn't past the offset, so the rest is sent.
+        let resumed = try await resume(data, in: tab.webView, recorder)
+
+        #expect(await within { recorder.finished == 1 })
+        #expect(recorder.askedForDestination == 1)
+        #expect(try Data(contentsOf: recorder.destination) == Self.payload)
+        #expect(server.requests.dropFirst().contains { LocalServer.header("Range", in: $0) == "bytes=40000-" })
+        #expect(resumed.download.originalRequest == nil)
+        #expect(resumed.download.webView === tab.webView)
+    }
+
+    @Test func aResumedDownloadCountsFromZeroAndThenFromTheStartOfTheFile() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let recorder = DownloadRecorder(destination: try directory().appending(path: "r.bin"))
+        let download = try await start(server.url("/r.bin"), in: tab.webView, recorder, until: 40_000)
+        let data = try #require(await cancel(download))
+        server.routes["/r.bin"] = .ranged(Self.payload, stallAt: 70_000)
+
+        let resumed = try await resume(data, in: tab.webView, recorder)
+
+        #expect(resumed.countAtStart == 0)
+        #expect(await within { resumed.download.progress.completedUnitCount == 70_000 })
+        #expect(resumed.download.progress.totalUnitCount == 100_000)
+        #expect(fileSize(recorder.destination) == 70_000)
+    }
+
+    @Test func webKitCountsTheBytesOfADownloadWithNoLengthButNoFraction() async throws {
+        let server = try await server(["/r.bin": .stall(sent: Data(count: 40_000), length: nil)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let recorder = DownloadRecorder(destination: try directory().appending(path: "r.bin"))
+
+        let download = try await start(server.url("/r.bin"), in: tab.webView, recorder, until: 40_000)
+
+        #expect(download.progress.totalUnitCount < 0)
+        #expect(download.progress.fractionCompleted == 0)
+    }
+
+    @Test func aResumeThatCantReachTheServerFailsWithoutAskingAndLeavesThePartialFile() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let recorder = DownloadRecorder(destination: try directory().appending(path: "r.bin"))
+        let download = try await start(server.url("/r.bin"), in: tab.webView, recorder, until: 40_000)
+        let data = try #require(await cancel(download))
+        server.routes["/r.bin"] = .hangUp
+
+        let resumed = try await resume(data, in: tab.webView, recorder)
+
+        #expect(await within { recorder.failures.count == 1 })
+        #expect(recorder.failures.first?.domain == NSURLErrorDomain)
+        #expect(recorder.askedForDestination == 1)
+        #expect(fileSize(recorder.destination) == 40_000)
+        #expect(resumed.download.progress.completedUnitCount == 0)
+    }
+
+    @Test func pausingAResumedDownloadHandsBackDataThatAsksForTheWrongBytes() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let recorder = DownloadRecorder(destination: try directory().appending(path: "r.bin"))
+        let download = try await start(server.url("/r.bin"), in: tab.webView, recorder, until: 40_000)
+        let first = try #require(await cancel(download))
+        server.routes["/r.bin"] = .ranged(Self.payload, stallAt: 70_000)
+        let resumed = try await resume(first, in: tab.webView, recorder)
+        #expect(await within { resumed.download.progress.completedUnitCount == 70_000 })
+        let second = try #require(await cancel(resumed.download))
+        server.routes["/r.bin"] = .ranged(Self.payload, stallAt: nil)
+        let asked = server.requests.count
+
+        _ = try await resume(second, in: tab.webView, recorder)
+
+        // The first 40 000 bytes are counted twice. The server answers 416, and what WebKit does next isn't pinned.
+        try #require(await within { server.requests.count > asked })
+        #expect(LocalServer.header("Range", in: server.requests[asked]) == "bytes=110000-")
+    }
+
+    @Test func theFirstPausesDataCarriesOnFromTheFilesSize() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let recorder = DownloadRecorder(destination: try directory().appending(path: "r.bin"))
+        let download = try await start(server.url("/r.bin"), in: tab.webView, recorder, until: 40_000)
+        let first = try #require(await cancel(download))
+        server.routes["/r.bin"] = .ranged(Self.payload, stallAt: 70_000)
+        let resumed = try await resume(first, in: tab.webView, recorder)
+        #expect(await within { resumed.download.progress.completedUnitCount == 70_000 })
+        _ = await cancel(resumed.download)
+        server.routes["/r.bin"] = .ranged(Self.payload, stallAt: nil)
+
+        _ = try await resume(first, in: tab.webView, recorder)
+
+        #expect(await within { recorder.finished == 1 })
+        #expect(server.requests.last.flatMap { LocalServer.header("Range", in: $0) } == "bytes=70000-")
+        #expect(try Data(contentsOf: recorder.destination) == Self.payload)
+        #expect(recorder.askedForDestination == 1)
+    }
+
+    @Test func resumingWhenThePartialFileIsGoneStartsOver() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let recorder = DownloadRecorder(destination: try directory().appending(path: "r.bin"))
+        let download = try await start(server.url("/r.bin"), in: tab.webView, recorder, until: 40_000)
+        let data = try #require(await cancel(download))
+        try FileManager.default.removeItem(at: recorder.destination)
+        let asked = server.requests.count
+
+        _ = try await resume(data, in: tab.webView, recorder)
+
+        // With no Range, the route sends 40 000 bytes and stalls.
+        try #require(await within { server.requests.count > asked })
+        #expect(LocalServer.header("Range", in: server.requests[asked]) == nil)
+        #expect(await within { fileSize(recorder.destination) == 40_000 })
     }
 
     // MARK: Asking first
