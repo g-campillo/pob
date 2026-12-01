@@ -2,7 +2,7 @@ import Foundation
 import AppKit
 import WebKit
 
-enum DownloadState: Equatable { case running, finished, failed }
+enum DownloadState: Equatable { case running, paused, finished, failed, cancelled }
 
 struct DownloadItem: Identifiable, Equatable {
     let id: UUID
@@ -83,7 +83,13 @@ final class Downloads: NSObject, WKDownloadDelegate {
         let confirmed: Bool
         let host: String?
         let observations: [NSKeyValueObservation]
+        /// Carried on from resume data. Its first report says 0 bytes before it counts from the file's start.
+        let resumed: Bool
+        /// Set once Pause or Cancel has asked WebKit to stop it. WebKit's answer ends it then, not a failure.
+        var stopping: Stopping?
     }
+
+    private enum Stopping { case pause, cancel }
 
     /// A download waiting on its sheet. Only `settle` ends one, so its completion handler runs exactly once.
     private struct Question {
@@ -102,7 +108,9 @@ final class Downloads: NSObject, WKDownloadDelegate {
     private let directory: URL
     private var running: [ObjectIdentifier: Running] = [:]
     private var meters: [UUID: SpeedMeter] = [:]
-    /// What Retry replays. `confirmed` is whether the user was ever asked, so a row made without a question asks on Retry.
+    /// From a row's first pause. A resumed download's own data asks for the wrong bytes, and this one carries on from the file's size.
+    private var resumeData: [UUID: Data] = [:]
+    /// What Retry, and a Resume with no resume data, replay. `confirmed` is whether the user was ever asked, so a row made without a question asks on Retry.
     private var requests: [UUID: (request: URLRequest, confirmed: Bool)] = [:]
     /// The file doesn't exist until its download writes it, so names handed out are remembered.
     private var claimed: Set<URL> = []
@@ -115,32 +123,82 @@ final class Downloads: NSObject, WKDownloadDelegate {
         self.directory = directory
     }
 
-    func track(_ download: WKDownload, confirmed: Bool = false) {
+    /// `row` carries on a paused row. `resumed` marks a download that WebKit carries on from resume data.
+    func track(_ download: WKDownload, confirmed: Bool = false, row: UUID? = nil, resumed: Bool = false) {
         download.delegate = self
-        let id = UUID()
+        let id = row ?? UUID()
         // With no length from the server the fraction never moves, so the counts are watched. KVO may arrive off the main thread.
         let observations = [
             download.progress.observe(\.completedUnitCount) { [weak self] progress, _ in
                 let received = progress.completedUnitCount, total = progress.totalUnitCount
+                if resumed && received == 0 { return } // WebKit says 0 before it catches up
                 Task { @MainActor in self?.updateProgress(id, received: received, total: total > 0 ? total : nil) }
             },
             download.progress.observe(\.totalUnitCount) { [weak self] progress, _ in
                 let received = progress.completedUnitCount, total = progress.totalUnitCount
+                if resumed && received == 0 { return } // WebKit says 0 before it catches up
                 Task { @MainActor in self?.updateProgress(id, received: received, total: total > 0 ? total : nil) }
             },
         ]
         // A blob: or data: address has no host, so the page that made it is the one to name.
         let host = download.originalRequest?.url?.host() ?? download.webView?.url?.host()
-        running[ObjectIdentifier(download)] = Running(id: id, download: download, request: download.originalRequest, confirmed: confirmed, host: host, observations: observations)
+        running[ObjectIdentifier(download)] = Running(id: id, download: download, request: download.originalRequest, confirmed: confirmed, host: host, observations: observations, resumed: resumed)
     }
 
     func retry(_ id: UUID, in webView: WKWebView) {
-        guard let index = items.firstIndex(where: { $0.id == id }), items[index].state == .failed,
+        guard let index = items.firstIndex(where: { $0.id == id }), [.failed, .cancelled].contains(items[index].state),
               let saved = requests[id] else { return }
         items.remove(at: index)
         requests[id] = nil
+        resumeData[id] = nil
         webView.startDownload(using: saved.request) { [weak self] in self?.track($0, confirmed: saved.confirmed) }
         notify()
+    }
+
+    /// WebKit stops it and hands back what it needs to carry on. The partial file stays where it is.
+    func pause(_ id: UUID) {
+        guard items.contains(where: { $0.id == id && $0.state == .running }),
+              let key = running.first(where: { $0.value.id == id && $0.value.stopping == nil })?.key else { return }
+        stop(key, for: .pause)
+    }
+
+    /// Carries on from the first pause's data, or starts over in the same row when the server gave none.
+    /// Neither asks again, because the user asked for this file already.
+    func resume(_ id: UUID, in webView: WKWebView) {
+        guard let index = items.firstIndex(where: { $0.id == id }), items[index].state == .paused else { return }
+        let item = items[index]
+        if let data = resumeData[id] {
+            items[index].state = .running
+            items[index].lastByteAt = now() // the pause isn't a stall
+            webView.resumeDownload(fromResumeData: data) { [weak self] in self?.track($0, confirmed: true, row: id, resumed: true) }
+        } else if let saved = requests[id] {
+            discardPartialFile(of: item, wroteBytes: true) // it writes from the start, under the same name
+            items[index].state = .running
+            items[index].bytesReceived = 0
+            items[index].progress = 0
+            items[index].lastByteAt = now()
+            webView.startDownload(using: saved.request) { [weak self] in self?.track($0, confirmed: true, row: id) }
+        } else { // nothing to carry on from or start over with
+            discardPartialFile(of: item, wroteBytes: true)
+            claimed.remove(item.destination)
+            items[index].state = .failed
+        }
+        notify()
+    }
+
+    /// Works on a running or a paused download. The partial file goes, and Retry starts it again.
+    func cancel(_ id: UUID) {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        if items[index].state == .running, let key = running.first(where: { $0.value.id == id })?.key {
+            // A pause on its way turns into a cancel when WebKit answers it.
+            if running[key]?.stopping == nil { stop(key, for: .cancel) } else { running[key]?.stopping = .cancel }
+        } else if items[index].state == .paused {
+            resumeData[id] = nil
+            discardPartialFile(of: items[index], wroteBytes: true)
+            claimed.remove(items[index].destination)
+            items[index].state = .cancelled
+            notify()
+        }
     }
 
     /// A free name in the folder, kept from other downloads that haven't written yet.
@@ -193,6 +251,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
         guard let entry = running.removeValue(forKey: ObjectIdentifier(download)) else { return }
         guard questions[ObjectIdentifier(download)] == nil else { return } // gone while its sheet was up, so `settle` cancels
         meters[entry.id] = nil
+        resumeData[entry.id] = nil
         guard let index = items.firstIndex(where: { $0.id == entry.id }) else {
             // Failed before any response, so no destination was ever chosen. The row still needs to be there for Retry.
             let name = Self.safeDestination(directory: directory, suggestedFilename: entry.request?.url?.lastPathComponent ?? "").lastPathComponent
@@ -213,7 +272,33 @@ final class Downloads: NSObject, WKDownloadDelegate {
             items[index].totalBytes = items[index].bytesReceived
         } else {
             items[index].failureReason = reason
-            discardPartialFile(of: items[index], wroteBytes: entry.download.progress.completedUnitCount > 0)
+            // A resumed download can fail before it writes anything of its own, so the row's count counts too.
+            discardPartialFile(of: items[index], wroteBytes: entry.download.progress.completedUnitCount > 0 || items[index].bytesReceived > 0)
+            claimed.remove(items[index].destination)
+        }
+        notify()
+    }
+
+    private func stop(_ key: ObjectIdentifier, for reason: Stopping) {
+        guard let download = running[key]?.download else { return }
+        running[key]?.stopping = reason
+        download.cancel { [weak self] data in self?.stopped(key, resumeData: data) }
+    }
+
+    /// WebKit's answer to Pause or Cancel. A download that finished first is already gone, and stays finished.
+    private func stopped(_ key: ObjectIdentifier, resumeData data: Data?) {
+        guard let entry = running.removeValue(forKey: key), let reason = entry.stopping,
+              let index = items.firstIndex(where: { $0.id == entry.id }) else { return }
+        meters[entry.id] = nil
+        items[index].bytesPerSecond = nil
+        switch reason {
+        case .pause:
+            items[index].state = .paused
+            if resumeData[entry.id] == nil { resumeData[entry.id] = data } // nil when the server can't carry on, so Resume starts over
+        case .cancel:
+            items[index].state = .cancelled
+            resumeData[entry.id] = nil
+            discardPartialFile(of: items[index], wroteBytes: true)
             claimed.remove(items[index].destination)
         }
         notify()
@@ -290,6 +375,10 @@ final class Downloads: NSObject, WKDownloadDelegate {
             running[ObjectIdentifier(download)] = nil
             return completionHandler(nil)
         }
+        // A paused row starting over keeps its row, its name and its place. Its old part is already gone.
+        if let index = items.firstIndex(where: { $0.id == entry.id }) {
+            return completionHandler(items[index].destination)
+        }
         let url = destination(for: suggestedFilename)
         items.append(DownloadItem(id: entry.id, filename: url.lastPathComponent, destination: url, state: .running, progress: 0,
                                   host: entry.host, lastByteAt: now()))
@@ -304,6 +393,8 @@ final class Downloads: NSObject, WKDownloadDelegate {
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+        // Pause and Cancel end in WebKit's answer to them, and a failure on the way there ends them the same way.
+        if running[ObjectIdentifier(download)]?.stopping != nil { return stopped(ObjectIdentifier(download), resumeData: resumeData) }
         finish(download, as: .failed, reason: error.localizedDescription)
     }
 

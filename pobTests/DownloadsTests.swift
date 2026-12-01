@@ -369,7 +369,7 @@ final class DownloadRecorder: NSObject, WKDownloadDelegate {
         #expect(!running.isStalled(at: t + 4.9))
         #expect(running.isStalled(at: t + 5))
         #expect(running.isStalled(at: t + 60))
-        for state in [DownloadState.finished, .failed] {
+        for state in [DownloadState.paused, .finished, .failed, .cancelled] {
             #expect(!row(state, lastByteAt: t).isStalled(at: t + 60), "\(state)")
         }
         #expect(!row(lastByteAt: nil).isStalled(at: t + 60))
@@ -1145,6 +1145,258 @@ final class DownloadRecorder: NSObject, WKDownloadDelegate {
 
         #expect(await within { asked.alerts.count == 1 })
         #expect(asked.alerts.first?.messageText == "Download \"x.bin\"?")
+    }
+
+    // MARK: Pause, resume and cancel
+
+    /// Starts a download of url through the tab's Downloads, and hands back its row's id once it has a row.
+    func startTracked(_ url: URL, in tab: Tab) async throws -> UUID {
+        tab.webView.startDownload(using: URLRequest(url: url)) { tab.profile.downloads.track($0) }
+        #expect(await within { !tab.profile.downloads.items.isEmpty })
+        return try #require(tab.profile.downloads.items.first?.id)
+    }
+
+    @Test func pauseThenResumeFinishesWithTheRightBytesInTheSameRow() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        let asked = Asked()
+        asked.install(on: downloads)
+        var notices: [String] = []
+        downloads.onStart = { notices.append($0) }
+        let id = try await startTracked(server.url("/r.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 40_000 })
+
+        downloads.pause(id)
+        #expect(await within { downloads.items.first?.state == .paused })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(downloads.items.count == 1)
+        let paused = try #require(downloads.items.first)
+        #expect(paused.state == .paused)
+        #expect(FileManager.default.fileExists(atPath: paused.destination.path))
+        #expect(paused.bytesReceived == 40_000)
+        #expect(paused.bytesPerSecond == nil)
+
+        var counts: [Int64?] = []
+        downloads.onChange = { counts.append(downloads.items.first?.bytesReceived) }
+        downloads.resume(id, in: tab.webView)
+        #expect(await within { downloads.items.first?.state == .finished })
+
+        #expect(downloads.items.count == 1)
+        let done = try #require(downloads.items.first)
+        #expect(done.id == id)
+        #expect(try Data(contentsOf: done.destination) == Self.payload)
+        #expect(done.bytesReceived == 100_000)
+        #expect(done.totalBytes == 100_000)
+        #expect(server.requests.contains { LocalServer.header("Range", in: $0) == "bytes=40000-" })
+        #expect(asked.alerts.count == 1)
+        #expect(notices == ["r.bin"])
+        #expect(!counts.isEmpty)
+        #expect(counts.allSatisfy { ($0 ?? 0) >= 40_000 }, "\(counts)") // the count never drops back while it carries on
+    }
+
+    @Test func pausingTwiceStillResumesWithTheRightBytes() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        let id = try await startTracked(server.url("/r.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 40_000 })
+        downloads.pause(id)
+        #expect(await within { downloads.items.first?.state == .paused })
+
+        server.routes["/r.bin"] = .ranged(Self.payload, stallAt: 70_000)
+        downloads.resume(id, in: tab.webView)
+        #expect(await within { downloads.items.first?.bytesReceived == 70_000 })
+        downloads.pause(id)
+        #expect(await within { downloads.items.first?.state == .paused })
+        server.routes["/r.bin"] = .ranged(Self.payload, stallAt: nil)
+        downloads.resume(id, in: tab.webView)
+        #expect(await within { downloads.items.first?.state == .finished })
+
+        let item = try #require(downloads.items.first)
+        #expect(try Data(contentsOf: item.destination) == Self.payload)
+        #expect(server.requests.compactMap { LocalServer.header("Range", in: $0) } == ["bytes=40000-", "bytes=70000-"])
+    }
+
+    @Test func resumeStartsOverInTheSameRowWhenTheServerCantCarryOn() async throws {
+        let server = try await server(["/f.bin": .stall(sent: Data("part".utf8), length: 1_000_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        let asked = Asked()
+        asked.install(on: downloads)
+        let id = try await startTracked(server.url("/f.bin"), in: tab)
+        #expect(await within { (downloads.items.first?.bytesReceived ?? 0) > 0 })
+        downloads.pause(id)
+        #expect(await within { downloads.items.first?.state == .paused })
+
+        server.routes["/f.bin"] = .body(Data("whole".utf8), headers: Self.binary)
+        downloads.resume(id, in: tab.webView)
+        #expect(await within { downloads.items.first?.state == .finished })
+
+        #expect(downloads.items.count == 1)
+        let item = try #require(downloads.items.first)
+        #expect(item.id == id)
+        #expect(item.filename == "f.bin")
+        #expect(try String(contentsOf: item.destination, encoding: .utf8) == "whole")
+        #expect(asked.alerts.count == 1)
+        #expect(!FileManager.default.fileExists(atPath: item.destination.deletingLastPathComponent().appending(path: "f 2.bin").path))
+    }
+
+    @Test func cancelDeletesThePartialFileAndLeavesOneCancelledRow() async throws {
+        let server = try await server(["/f.bin": .stall(sent: Data("part".utf8), length: 1_000_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        var notices: [String] = []
+        downloads.onStart = { notices.append($0) }
+        let id = try await startTracked(server.url("/f.bin"), in: tab)
+        let partial = try #require(downloads.items.first).destination
+        #expect(await within { FileManager.default.fileExists(atPath: partial.path) })
+
+        downloads.cancel(id)
+        #expect(await within { downloads.items.first?.state == .cancelled })
+        #expect(!FileManager.default.fileExists(atPath: partial.path))
+
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(downloads.items.count == 1)
+        #expect(downloads.items.first?.state == .cancelled)
+        #expect(notices == ["f.bin"])
+        #expect(downloads.destination(for: "f.bin").lastPathComponent == "f.bin") // the name was released
+    }
+
+    @Test func cancellingAPausedDownloadDeletesItsPartialFile() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        let id = try await startTracked(server.url("/r.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 40_000 })
+        downloads.pause(id)
+        #expect(await within { downloads.items.first?.state == .paused })
+        let partial = try #require(downloads.items.first).destination
+        #expect(FileManager.default.fileExists(atPath: partial.path))
+
+        downloads.cancel(id)
+        #expect(downloads.items.first?.state == .cancelled)
+        #expect(!FileManager.default.fileExists(atPath: partial.path))
+
+        let asked = server.requests.count
+        downloads.resume(id, in: tab.webView)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(downloads.items.first?.state == .cancelled)
+        #expect(server.requests.count == asked)
+    }
+
+    @Test func cancelWhileThePauseIsOnItsWayWins() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        let id = try await startTracked(server.url("/r.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 40_000 })
+        let partial = try #require(downloads.items.first).destination
+
+        downloads.pause(id)
+        downloads.cancel(id)
+        #expect(await within { downloads.items.first?.state == .cancelled })
+        #expect(!FileManager.default.fileExists(atPath: partial.path))
+
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(downloads.items.first?.state == .cancelled)
+    }
+
+    @Test func retryFromCancelledStartsAgain() async throws {
+        let server = try await server(["/f.bin": .stall(sent: Data("part".utf8), length: 1_000_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        let asked = Asked()
+        asked.install(on: downloads)
+        let id = try await startTracked(server.url("/f.bin"), in: tab)
+        downloads.cancel(id)
+        #expect(await within { downloads.items.first?.state == .cancelled })
+
+        server.routes["/f.bin"] = .body(Data("whole".utf8), headers: Self.binary)
+        downloads.retry(id, in: tab.webView)
+
+        #expect(await within { downloads.items.contains { $0.state == .finished } })
+        let done = try #require(downloads.items.first { $0.state == .finished })
+        #expect(done.filename == "f.bin")
+        #expect(try String(contentsOf: done.destination, encoding: .utf8) == "whole")
+        #expect(asked.alerts.count == 1)
+    }
+
+    @Test func aResumeThatFailsLeavesAFailedRowAndRetryWorks() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        let id = try await startTracked(server.url("/r.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 40_000 })
+        downloads.pause(id)
+        #expect(await within { downloads.items.first?.state == .paused })
+        let partial = try #require(downloads.items.first).destination
+
+        server.routes["/r.bin"] = .hangUp
+        downloads.resume(id, in: tab.webView)
+        #expect(await within { downloads.items.first?.state == .failed })
+        #expect(!FileManager.default.fileExists(atPath: partial.path))
+        #expect(downloads.items.first?.failureReason?.isEmpty == false)
+        #expect(downloads.items.count == 1)
+
+        server.routes["/r.bin"] = .ranged(Self.payload, stallAt: nil)
+        downloads.retry(id, in: tab.webView)
+        #expect(await within { downloads.items.contains { $0.state == .finished } })
+        let done = try #require(downloads.items.first { $0.state == .finished })
+        #expect(done.filename == "r.bin")
+        #expect(try Data(contentsOf: done.destination) == Self.payload)
+    }
+
+    @Test func pauseAndCancelDoNothingToRowsThatArentRunning() async throws {
+        let server = try await server(["/a.bin": .body(Data("a".utf8), headers: Self.binary)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        let id = try await startTracked(server.url("/a.bin"), in: tab)
+        #expect(await within { downloads.items.first?.state == .finished })
+        let item = try #require(downloads.items.first)
+
+        downloads.pause(id)
+        downloads.cancel(id)
+        try await Task.sleep(for: .milliseconds(300))
+
+        #expect(downloads.items.first?.state == .finished)
+        #expect(FileManager.default.fileExists(atPath: item.destination.path))
+    }
+
+    @Test func aResumedDownloadIsntStalledByItsPause() async throws {
+        let server = try await server(["/r.bin": .ranged(Self.payload, stallAt: 40_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        var clock = Date(timeIntervalSince1970: 1_000)
+        downloads.now = { clock }
+        let id = try await startTracked(server.url("/r.bin"), in: tab)
+        #expect(await within { downloads.items.first?.bytesReceived == 40_000 })
+        downloads.pause(id)
+        #expect(await within { downloads.items.first?.state == .paused })
+
+        clock += 60
+        downloads.resume(id, in: tab.webView)
+
+        #expect(downloads.items[0].state == .running)
+        #expect(downloads.items[0].lastByteAt == clock)
+        #expect(!downloads.items[0].isStalled(at: clock))
     }
 
     // MARK: Chrome

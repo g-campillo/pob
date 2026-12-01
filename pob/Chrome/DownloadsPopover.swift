@@ -102,7 +102,7 @@ final class DownloadsPopover: NSViewController {
 
         let trailing: NSView
         switch item.state {
-        case .running:
+        case .running, .paused:
             let bar = NSProgressIndicator()
             bar.style = .bar
             bar.minValue = 0
@@ -114,10 +114,10 @@ final class DownloadsPopover: NSViewController {
             trailing = bar
         case .finished:
             trailing = button("Show in Finder", #selector(reveal(_:)), item)
-        case .failed:
+        case .failed, .cancelled:
             trailing = button("Retry", #selector(retry(_:)), item)
         }
-        let status = item.state == .failed ? NSTextField(labelWithString: "Failed") : nil
+        let status = (item.state == .failed ? "Failed" : item.state == .cancelled ? "Cancelled" : nil).map(NSTextField.init(labelWithString:))
         status?.textColor = .secondaryLabelColor
         let row = NSStackView(views: [name, trailing] + (status.map { [$0] } ?? []))
         row.orientation = .vertical
