@@ -10,6 +10,55 @@ struct DownloadItem: Identifiable, Equatable {
     let destination: URL
     var state: DownloadState
     var progress: Double
+    /// Bytes written so far.
+    var bytesReceived: Int64 = 0
+    /// The whole file's size. Nil when the server sends no length.
+    var totalBytes: Int64? = nil
+    /// Over the last few seconds. Nil before two samples, and once it stops running.
+    var bytesPerSecond: Double? = nil
+    /// The site it came from.
+    var host: String? = nil
+    /// Why it failed, in the system's words.
+    var failureReason: String? = nil
+    /// When the count last grew, or when it started or carried on. A stall is measured from here.
+    var lastByteAt: Date? = nil
+
+    /// No new bytes for this long reads as stalled.
+    static let stallAfter: TimeInterval = 5
+
+    /// Nil unless both the size and a speed are known.
+    var secondsLeft: Double? {
+        guard let totalBytes, let bytesPerSecond, bytesPerSecond > 0 else { return nil }
+        return Double(max(totalBytes - bytesReceived, 0)) / bytesPerSecond
+    }
+
+    /// Running, with no new bytes for `stallAfter` seconds.
+    func isStalled(at now: Date) -> Bool {
+        guard state == .running, let lastByteAt else { return false }
+        return now.timeIntervalSince(lastByteAt) >= Self.stallAfter
+    }
+}
+
+/// Bytes a second, averaged over the last few seconds of samples.
+struct SpeedMeter {
+    static let window: TimeInterval = 3
+    private var samples: [(time: Date, bytes: Int64)] = []
+
+    /// Nil until two samples are apart in time.
+    mutating func add(_ bytes: Int64, at time: Date) -> Double? {
+        if let last = samples.last {
+            if bytes < last.bytes || time < last.time {
+                samples = [] // started over
+            } else if time == last.time {
+                samples.removeLast() // one moment keeps only its latest count
+            }
+        }
+        samples.append((time, bytes))
+        // The newest sample from before the window stays, so a slow trickle still has a span to measure.
+        while samples.count > 2, time.timeIntervalSince(samples[1].time) >= Self.window { samples.removeFirst() }
+        guard let first = samples.first, time > first.time else { return nil }
+        return Double(bytes - first.bytes) / time.timeIntervalSince(first.time)
+    }
 }
 
 /// Every download this run. `WKDownload` quarantines finished files itself.
@@ -22,7 +71,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
     var frontWindow: (() -> NSWindow?)?
     /// Tests answer the question through this, because a sheet needs a window on screen.
     var alertSeam: ((NSAlert) -> NSApplication.ModalResponse)?
-    /// Replaceable so a test can move past the pause after a Cancel.
+    /// Replaceable so a test can move past the pause after a Cancel, and time a download's speed.
     var now: () -> Date = { .now }
     private(set) var items: [DownloadItem] = []
 
@@ -32,7 +81,8 @@ final class Downloads: NSObject, WKDownloadDelegate {
         let request: URLRequest?
         /// Retry is the user asking directly, so it isn't asked about again.
         let confirmed: Bool
-        let observation: NSKeyValueObservation
+        let host: String?
+        let observations: [NSKeyValueObservation]
     }
 
     /// A download waiting on its sheet. Only `settle` ends one, so its completion handler runs exactly once.
@@ -51,6 +101,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
 
     private let directory: URL
     private var running: [ObjectIdentifier: Running] = [:]
+    private var meters: [UUID: SpeedMeter] = [:]
     /// What Retry replays. `confirmed` is whether the user was ever asked, so a row made without a question asks on Retry.
     private var requests: [UUID: (request: URLRequest, confirmed: Bool)] = [:]
     /// The file doesn't exist until its download writes it, so names handed out are remembered.
@@ -67,11 +118,20 @@ final class Downloads: NSObject, WKDownloadDelegate {
     func track(_ download: WKDownload, confirmed: Bool = false) {
         download.delegate = self
         let id = UUID()
-        let observation = download.progress.observe(\.fractionCompleted) { [weak self] progress, _ in
-            let fraction = progress.fractionCompleted.isFinite ? progress.fractionCompleted : 0
-            Task { @MainActor in self?.updateProgress(id, fraction) } // KVO may arrive off the main thread
-        }
-        running[ObjectIdentifier(download)] = Running(id: id, download: download, request: download.originalRequest, confirmed: confirmed, observation: observation)
+        // With no length from the server the fraction never moves, so the counts are watched. KVO may arrive off the main thread.
+        let observations = [
+            download.progress.observe(\.completedUnitCount) { [weak self] progress, _ in
+                let received = progress.completedUnitCount, total = progress.totalUnitCount
+                Task { @MainActor in self?.updateProgress(id, received: received, total: total > 0 ? total : nil) }
+            },
+            download.progress.observe(\.totalUnitCount) { [weak self] progress, _ in
+                let received = progress.completedUnitCount, total = progress.totalUnitCount
+                Task { @MainActor in self?.updateProgress(id, received: received, total: total > 0 ? total : nil) }
+            },
+        ]
+        // A blob: or data: address has no host, so the page that made it is the one to name.
+        let host = download.originalRequest?.url?.host() ?? download.webView?.url?.host()
+        running[ObjectIdentifier(download)] = Running(id: id, download: download, request: download.originalRequest, confirmed: confirmed, host: host, observations: observations)
     }
 
     func retry(_ id: UUID, in webView: WKWebView) {
@@ -90,9 +150,21 @@ final class Downloads: NSObject, WKDownloadDelegate {
         return url
     }
 
-    func updateProgress(_ id: UUID, _ fraction: Double) {
+    func updateProgress(_ id: UUID, received: Int64, total: Int64?) {
         guard let index = items.firstIndex(where: { $0.id == id }), items[index].state == .running else { return }
-        items[index].progress = fraction
+        if received > items[index].bytesReceived || items[index].lastByteAt == nil {
+            items[index].lastByteAt = now()
+        }
+        items[index].bytesReceived = received
+        items[index].totalBytes = total
+        if let total, total > 0 {
+            items[index].progress = min(Double(received) / Double(total), 1)
+        } else {
+            items[index].progress = 0
+        }
+        if let speed = meters[id, default: SpeedMeter()].add(received, at: now()) {
+            items[index].bytesPerSecond = speed
+        }
         notify(coalescing: true)
     }
 
@@ -117,22 +189,30 @@ final class Downloads: NSObject, WKDownloadDelegate {
         }
     }
 
-    private func finish(_ download: WKDownload, as state: DownloadState) {
+    private func finish(_ download: WKDownload, as state: DownloadState, reason: String? = nil) {
         guard let entry = running.removeValue(forKey: ObjectIdentifier(download)) else { return }
         guard questions[ObjectIdentifier(download)] == nil else { return } // gone while its sheet was up, so `settle` cancels
+        meters[entry.id] = nil
         guard let index = items.firstIndex(where: { $0.id == entry.id }) else {
             // Failed before any response, so no destination was ever chosen. The row still needs to be there for Retry.
             let name = Self.safeDestination(directory: directory, suggestedFilename: entry.request?.url?.lastPathComponent ?? "").lastPathComponent
-            items.append(DownloadItem(id: entry.id, filename: name, destination: directory.appending(path: name), state: .failed, progress: 0))
+            items.append(DownloadItem(id: entry.id, filename: name, destination: directory.appending(path: name), state: .failed, progress: 0,
+                                      host: entry.host, failureReason: reason))
             requests[entry.id] = entry.request.map { ($0, entry.confirmed) }
             notify()
             onStart?(name)
             return
         }
         items[index].state = state
+        items[index].bytesPerSecond = nil
         if state == .finished {
             items[index].progress = 1
+            // The last progress report can still be on its way, so the file says how big it is.
+            let size = ((try? FileManager.default.attributesOfItem(atPath: items[index].destination.path))?[.size] as? NSNumber)?.int64Value
+            items[index].bytesReceived = size ?? items[index].bytesReceived
+            items[index].totalBytes = items[index].bytesReceived
         } else {
+            items[index].failureReason = reason
             discardPartialFile(of: items[index], wroteBytes: entry.download.progress.completedUnitCount > 0)
             claimed.remove(items[index].destination)
         }
@@ -211,7 +291,8 @@ final class Downloads: NSObject, WKDownloadDelegate {
             return completionHandler(nil)
         }
         let url = destination(for: suggestedFilename)
-        items.append(DownloadItem(id: entry.id, filename: url.lastPathComponent, destination: url, state: .running, progress: 0))
+        items.append(DownloadItem(id: entry.id, filename: url.lastPathComponent, destination: url, state: .running, progress: 0,
+                                  host: entry.host, lastByteAt: now()))
         requests[entry.id] = entry.request.map { ($0, true) }
         notify()
         onStart?(url.lastPathComponent)
@@ -223,7 +304,7 @@ final class Downloads: NSObject, WKDownloadDelegate {
     }
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-        finish(download, as: .failed)
+        finish(download, as: .failed, reason: error.localizedDescription)
     }
 
     // MARK: Names

@@ -292,6 +292,89 @@ final class DownloadRecorder: NSObject, WKDownloadDelegate {
         }
     }
 
+    // MARK: Speed
+
+    /// A row with no download behind it, for the checks that need no WebKit.
+    func row(_ state: DownloadState = .running, received: Int64 = 0, total: Int64? = nil, speed: Double? = nil, lastByteAt: Date? = nil) -> DownloadItem {
+        DownloadItem(id: UUID(), filename: "f.bin", destination: URL(filePath: "/tmp/f.bin"), state: state, progress: 0,
+                     bytesReceived: received, totalBytes: total, bytesPerSecond: speed, lastByteAt: lastByteAt)
+    }
+
+    @Test func oneSampleHasNoSpeed() {
+        let t = Date(timeIntervalSince1970: 1_000)
+        var meter = SpeedMeter()
+        let speed = meter.add(0, at: t)
+        #expect(speed == nil)
+    }
+
+    @Test func speedIsBytesOverTime() {
+        let t = Date(timeIntervalSince1970: 1_000)
+        var meter = SpeedMeter()
+        _ = meter.add(0, at: t)
+        let speed = meter.add(1_000_000, at: t + 1)
+        #expect(speed == 1_000_000)
+    }
+
+    @Test func onlyTheLastThreeSecondsCount() {
+        let t = Date(timeIntervalSince1970: 1_000)
+        var meter = SpeedMeter()
+        for (second, bytes) in [0, 1_000_000, 2_000_000, 3_000_000, 6_000_000, 9_000_000].enumerated() {
+            _ = meter.add(Int64(bytes), at: t + Double(second))
+        }
+        let speed = meter.add(12_000_000, at: t + 6)
+        #expect(speed == 3_000_000)
+    }
+
+    @Test func aSlowTrickleStillHasASpeed() {
+        let t = Date(timeIntervalSince1970: 1_000)
+        var meter = SpeedMeter()
+        _ = meter.add(0, at: t)
+        let speed = meter.add(1_000, at: t + 10)
+        #expect(speed == 100)
+    }
+
+    @Test func aSampleAtTheSameMomentReplacesTheLast() {
+        let t = Date(timeIntervalSince1970: 1_000)
+        var meter = SpeedMeter()
+        _ = meter.add(0, at: t)
+        let same = meter.add(500, at: t)
+        #expect(same == nil)
+        let speed = meter.add(1_500, at: t + 1)
+        #expect(speed == 1_000)
+    }
+
+    @Test func startingOverClearsTheSamples() {
+        let t = Date(timeIntervalSince1970: 1_000)
+        var meter = SpeedMeter()
+        _ = meter.add(0, at: t)
+        _ = meter.add(1_000_000, at: t + 1)
+        let restarted = meter.add(0, at: t + 2)
+        #expect(restarted == nil)
+        let speed = meter.add(500_000, at: t + 3)
+        #expect(speed == 500_000)
+    }
+
+    @Test func secondsLeftNeedsASizeAndASpeed() throws {
+        let left = try #require(row(received: 3_200_000, total: 10_500_000, speed: 1_100_000).secondsLeft)
+        #expect(abs(left - 7_300_000.0 / 1_100_000) < 0.001)
+        #expect(row(received: 3_200_000, total: nil, speed: 1_100_000).secondsLeft == nil)
+        #expect(row(received: 3_200_000, total: 10_500_000, speed: nil).secondsLeft == nil)
+        #expect(row(received: 3_200_000, total: 10_500_000, speed: 0).secondsLeft == nil)
+        #expect(row(received: 2_000, total: 1_000, speed: 100).secondsLeft == 0)
+    }
+
+    @Test func isStalledAfterFiveSecondsWithNoNewBytes() {
+        let t = Date(timeIntervalSince1970: 1_000)
+        let running = row(lastByteAt: t)
+        #expect(!running.isStalled(at: t + 4.9))
+        #expect(running.isStalled(at: t + 5))
+        #expect(running.isStalled(at: t + 60))
+        for state in [DownloadState.finished, .failed] {
+            #expect(!row(state, lastByteAt: t).isStalled(at: t + 60), "\(state)")
+        }
+        #expect(!row(lastByteAt: nil).isStalled(at: t + 60))
+    }
+
     // MARK: Real WebKit
 
     @Test func startedDownloadLandsInTheFolderWithTheRightBytes() async throws {
@@ -310,6 +393,10 @@ final class DownloadRecorder: NSObject, WKDownloadDelegate {
         let item = try #require(downloads.items.first)
         #expect(item.filename == "file.bin")
         #expect(item.progress == 1)
+        #expect(item.bytesReceived == 5000)
+        #expect(item.totalBytes == 5000)
+        #expect(item.host == "127.0.0.1")
+        #expect(item.bytesPerSecond == nil)
         #expect(started == ["file.bin"])
         #expect(try Data(contentsOf: item.destination) == bytes)
         #expect(item.destination.deletingLastPathComponent().standardizedFileURL == tab.profile.directory.appending(path: "Downloads").standardizedFileURL)
@@ -392,6 +479,8 @@ final class DownloadRecorder: NSObject, WKDownloadDelegate {
         server.dropConnections()
         #expect(await within { downloads.items.first?.state == .failed })
         let failed = try #require(downloads.items.first)
+        #expect(failed.failureReason?.isEmpty == false)
+        #expect(failed.bytesPerSecond == nil)
 
         server.routes["/f.bin"] = .body(Data("whole".utf8), headers: ["Content-Type": "application/octet-stream"])
         downloads.retry(failed.id, in: tab.webView)
@@ -413,7 +502,7 @@ final class DownloadRecorder: NSObject, WKDownloadDelegate {
         var changes = 0
         downloads.onChange = { changes += 1 }
 
-        for step in 1...200 { downloads.updateProgress(id, Double(step) / 400) }
+        for step in 1...200 { downloads.updateProgress(id, received: Int64(step) * 1_000, total: 1_000_000) }
 
         #expect(changes <= 1) // 200 updates in a blink
         // The last value still arrives after the pause, and only a few notifications in all.
@@ -436,6 +525,8 @@ final class DownloadRecorder: NSObject, WKDownloadDelegate {
         #expect(await within { downloads.items.first?.state == .failed })
         #expect(downloads.items.count == 1)
         #expect(downloads.items.first?.filename == "gone.bin")
+        #expect(downloads.items.first?.failureReason?.isEmpty == false)
+        #expect(downloads.items.first?.host == "127.0.0.1")
         #expect(notices == ["gone.bin"])
 
         downloads.retry(try #require(downloads.items.first).id, in: tab.webView)
@@ -475,6 +566,69 @@ final class DownloadRecorder: NSObject, WKDownloadDelegate {
         allowDownloads(downloads)
         tab.webView.startDownload(using: URLRequest(url: server.url("/half.bin"))) { downloads.track($0) }
         #expect(await within { abs((downloads.items.first?.progress ?? 0) - 0.5) < 0.01 })
+        #expect(await within { downloads.items.first?.bytesReceived == 500 })
+        #expect(downloads.items.first?.totalBytes == 1000)
+    }
+
+    @Test func speedAndTimeLeftFollowTheInjectedClock() async throws {
+        let server = try await server(["/s.bin": .stall(sent: Data(count: 100_000), length: 1_000_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        var clock = Date(timeIntervalSince1970: 1_000)
+        downloads.now = { clock }
+        tab.webView.startDownload(using: URLRequest(url: server.url("/s.bin"))) { downloads.track($0) }
+
+        #expect(await within { downloads.items.first?.bytesReceived == 100_000 })
+        let first = try #require(downloads.items.first)
+        #expect(first.bytesPerSecond == nil) // every report so far came at one moment
+        #expect(first.totalBytes == 1_000_000)
+
+        clock += 1
+        downloads.updateProgress(first.id, received: 200_000, total: 1_000_000)
+        let item = try #require(downloads.items.first)
+        #expect(item.bytesPerSecond == 100_000)
+        #expect(item.secondsLeft == 8)
+        #expect(item.progress == 0.2)
+    }
+
+    @Test func aDownloadWithNoNewBytesStallsOnTheInjectedClock() async throws {
+        let server = try await server(["/s.bin": .stall(sent: Data(count: 100_000), length: 1_000_000)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        var clock = Date(timeIntervalSince1970: 1_000)
+        downloads.now = { clock }
+        tab.webView.startDownload(using: URLRequest(url: server.url("/s.bin"))) { downloads.track($0) }
+
+        #expect(await within { downloads.items.first?.bytesReceived == 100_000 })
+        let first = try #require(downloads.items.first)
+        #expect(first.lastByteAt == clock)
+        #expect(!first.isStalled(at: clock))
+
+        clock += 5
+        #expect(downloads.items[0].isStalled(at: clock))
+        downloads.updateProgress(first.id, received: 100_000, total: 1_000_000)
+        #expect(downloads.items[0].isStalled(at: clock))
+        downloads.updateProgress(first.id, received: 150_000, total: 1_000_000)
+        #expect(downloads.items[0].lastByteAt == clock)
+        #expect(!downloads.items[0].isStalled(at: clock))
+    }
+
+    @Test func aDownloadWithNoLengthStillCountsItsBytes() async throws {
+        let server = try await server(["/n.bin": .stall(sent: Data(count: 40_000), length: nil)])
+        defer { server.stop() }
+        let tab = Tab(profile: .temporary())
+        let downloads = tab.profile.downloads
+        allowDownloads(downloads)
+        tab.webView.startDownload(using: URLRequest(url: server.url("/n.bin"))) { downloads.track($0) }
+
+        #expect(await within { downloads.items.first?.bytesReceived == 40_000 })
+        let item = try #require(downloads.items.first)
+        #expect(item.totalBytes == nil)
+        #expect(item.progress == 0) // so the bar stays indeterminate
     }
 
     @Test func attachmentFromAPopupClosesThePopupAndReturnsToTheOpener() async throws {
