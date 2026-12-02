@@ -231,7 +231,7 @@ private final class DeleteQuestions {
         controller.rail.onPointerExit?()
         try await Task.sleep(for: .milliseconds(300))
         #expect(controller.railState.visibility == .hover)
-        #expect(!controller.rail.isHidden)
+        #expect(controller.rail.frame.width == Rail.width)
     }
     @Test func anIconThatLandsShowsInEveryWindowOfTheProfile() async throws {
         let profile = Profile.temporary()

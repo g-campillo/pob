@@ -44,10 +44,6 @@ func pillButton(_ label: String, in pill: NavigationPill) -> NSButton? {
         #expect(glass.cornerRadius == NavigationPill.height / 2)
     }
 
-    @Test func itsCurveRunsAlongsideTheWindowsCorner() {
-        #expect(NavigationPill.inset + NavigationPill.height / 2 == Rail.cornerRadius + Rail.inset)
-    }
-
     @Test func theGapBelowThePillMatchesItsMargin() {
         #expect(NavigationPill.clearance == 52)
     }
@@ -110,14 +106,15 @@ func pillButton(_ label: String, in pill: NavigationPill) -> NSButton? {
         content.subviews.compactMap { $0 as? EdgeStrip }.first { $0.frame.width == EdgeStrip.width }
     }
 
-    @Test func thePillSitsWhereTheWindowButtonsDo() throws {
+    @Test func thePillSitsBesideTheSlimRailLevelWithTheWindowButtons() throws {
         let controller = controller()
         let window = try #require(controller.window)
         let content = try #require(window.contentView)
         window.layoutIfNeeded()
         let pill = controller.navigationPill
         #expect(pill.superview === content)
-        #expect(pill.frame.minX == NavigationPill.inset)
+        #expect(pill.frame.minX == Rail.inset + Rail.slimWidth + NavigationPill.inset)
+        #expect(pill.frame.minX > controller.rail.frame.maxX)
         #expect(content.bounds.maxY - pill.frame.maxY == NavigationPill.inset)
         let pillRect = pill.convert(pill.bounds, to: nil)
 
@@ -125,7 +122,6 @@ func pillButton(_ label: String, in pill: NavigationPill) -> NSButton? {
         window.layoutIfNeeded()
         let close = try #require(window.standardWindowButton(.closeButton))
         let closeRect = close.convert(close.bounds, to: nil)
-        #expect(pillRect.contains(NSPoint(x: closeRect.midX, y: closeRect.midY)))
         #expect(abs(pillRect.midY - closeRect.midY) <= 1)
     }
 

@@ -37,8 +37,8 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
     private var blurGate = BlurGate()
     private var fallbackBlurView: NSVisualEffectView?
     private let edgeStrip = EdgeStrip()
-    /// Where the rail is headed, which its frame only reaches once a slide ends.
-    private var railIsOut = false
+    /// Where the rail's width is headed. Its frame only gets there once the change ends.
+    private var railIsWide = false
     private var railCloseTask: Task<Void, Never>?
     private(set) var openPopover: NSPopover?
     private var historySearch: Task<Void, Never>?
@@ -84,7 +84,7 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
             self?.updateNavigationPill()
         }
         shiftHold.watch(window)
-        setWindowButtonsVisible(false)
+        applyRailState(animated: false) // the slim rail, and everything placed around it
         appearance.addObserver { [weak self] in self?.applyAppearance() }
         tabs.profile.bookmarks.addObserver { [weak self] in self?.updateRailContents() }
         if tabs.profile.isPrivate { // it isn't in the profile list, so nothing else names it
@@ -354,36 +354,30 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
     }
 
     func applyRailState(animated: Bool = true) {
-        let isVisible = railState.isWide
-        let moves = isVisible != railIsOut
-        railIsOut = isVisible
-        setWindowButtonsVisible(isVisible)
+        let isWide = railState.isWide
+        let changes = isWide != railIsWide
+        railIsWide = isWide
+        setWindowButtonsVisible(isWide)
         updateNavigationPill() // the pill and the window buttons take turns in the corner
         applyPageStyle()
-        switcher.pageInset = isVisible ? Rail.footprint : 0
+        switcher.pageInset = isWide ? Rail.footprint : Rail.slimFootprint
         placePill()
+        rail.setSlim(!isWide, animated: animated && Motion.isOn)
 
-        let x = isVisible ? Rail.inset : -(Rail.width + Rail.inset)
+        let width = isWide ? Rail.width : Rail.slimWidth
         guard animated, Motion.isOn else {
-            rail.frame.origin.x = x // set directly, which also stops a slide still running
+            rail.frame.size.width = width // set directly, which also stops a change still running
             windowButtons.forEach { $0.alphaValue = 1 }
-            rail.isHidden = !isVisible
             return
         }
-        guard moves else { return } // already on its way, and starting again would end that slide early
-        rail.isHidden = false
-        if isVisible {
+        guard changes else { return } // already on its way, and starting again would cut that change short
+        if isWide {
             windowButtons.forEach { $0.alphaValue = 0 }
         }
-        // Only a slide out ends by hiding the rail. One cut short by a slide in reports its end too, at once.
-        let hide: (() -> Void)? = isVisible ? nil : { [weak self] in
-            guard let self, !railIsOut else { return }
-            rail.isHidden = true
-        }
-        Motion.animate(Motion.spring, {
-            rail.frame.origin.x = x
+        Motion.animate(Motion.spring) {
+            rail.frame.size.width = width
             windowButtons.forEach { $0.alphaValue = 1 }
-        }, completion: hide)
+        }
     }
 
     private var windowButtons: [NSButton] {
@@ -394,12 +388,12 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         windowButtons.forEach { $0.isHidden = !visible }
     }
 
-    /// The rail has its own back and forward, so the pill is only up while the rail is away. A window with no page has nowhere to go.
+    /// The rail has its own back and forward, so the pill is only up while the rail is slim. A window with no page has nowhere to go.
     /// It also waits for Shift, so it never sits over the page.
     private func updateNavigationPill() {
         let webView = tab?.webView
         navigationPill.update(canGoBack: webView?.canGoBack ?? false, canGoForward: webView?.canGoForward ?? false)
-        navigationPill.setShown(!railIsOut && webView != nil && shiftHold.isHeld)
+        navigationPill.setShown(!railIsWide && webView != nil && shiftHold.isHeld)
     }
 
     private func buildContent(in window: NSWindow) {
@@ -441,19 +435,18 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         navigationPill.isHidden = true // Shift isn't held yet, so this is where the first update leaves it and a new window doesn't fade it
         contentView.addSubview(navigationPill)
         NSLayoutConstraint.activate([
-            navigationPill.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: NavigationPill.inset),
+            navigationPill.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Rail.inset + Rail.slimWidth + NavigationPill.inset),
             navigationPill.topAnchor.constraint(equalTo: contentView.topAnchor, constant: NavigationPill.inset),
         ])
 
-        // Placed by its frame, because a frame slides on the spring and a constraint doesn't.
+        // Placed by its frame, because a frame springs and a constraint doesn't.
         rail.frame = NSRect(
-            x: -(Rail.width + Rail.inset),
+            x: Rail.inset,
             y: Rail.inset,
-            width: Rail.width,
+            width: Rail.slimWidth,
             height: contentView.bounds.height - 2 * Rail.inset
         )
         rail.autoresizingMask = [.height]
-        rail.isHidden = true
         contentView.addSubview(rail)
 
         // It stops short of the back and forward pill, so a pointer on its way to Back can't open the rail and put the
@@ -784,7 +777,7 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
     private func applyPageStyle() {
         guard let webView = tab?.webView else { return }
         webView.alphaValue = appearance.effective.pageAlpha
-        webView.obscuredContentInsets.left = railState.visibility == .pinned ? Rail.footprint : 0
+        webView.obscuredContentInsets.left = railState.visibility == .pinned ? Rail.footprint : Rail.slimFootprint
     }
 
     private func updateRailContents() {
@@ -861,14 +854,14 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         pill.showNotice(text)
     }
 
-    /// The pill's left edge, which moves beside a pinned rail.
+    /// The pill's left edge, beside the slim rail or a pinned one.
     private lazy var pillLeading = pill.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12)
 
-    /// A rail opened by hovering covers the pill's corner, so the pill waits it out. A pinned rail leaves the page beside
-    /// it, and the pill works there.
+    /// A rail opened by hovering covers the pill's corner, so the pill waits it out. The slim rail and a pinned rail
+    /// leave the page beside them, and the pill works there.
     private func placePill() {
-        let isPinned = railState.visibility == .pinned
-        pillLeading.constant = isPinned ? Rail.inset + Rail.width + 12 : 12
+        let railWidth = railState.visibility == .pinned ? Rail.width : Rail.slimWidth
+        pillLeading.constant = Rail.inset + railWidth + 12
         pill.isSuppressed = railState.visibility == .hover
     }
 
@@ -915,7 +908,8 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
     private var isPointerOverRail: Bool {
         guard let window else { return false }
         let point = contentView.convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        return contentView.bounds.contains(point) && point.x <= rail.frame.maxX
+        // The intended width, because mid-change the frame is still on its way.
+        return contentView.bounds.contains(point) && point.x <= Rail.inset + (railIsWide ? Rail.width : Rail.slimWidth)
     }
 
     private func installFallbackBlur() {

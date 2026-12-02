@@ -392,7 +392,7 @@ import Testing
         let controller = make(tabs)
         let content = try #require(controller.window?.contentView)
         #expect(controller.pill.isHidden)
-        for point in [NSPoint(x: 4, y: 4), NSPoint(x: 100, y: 10), NSPoint(x: 30, y: 25)] {
+        for point in [NSPoint(x: 4, y: 4), NSPoint(x: Rail.slimFootprint + 30, y: 10), NSPoint(x: Rail.slimFootprint + 4, y: 25)] { // the margin left of the strip, then the page beside it
             let hit = content.hitTest(content.convert(point, to: content.superview))
             #expect(hit?.isDescendant(of: tab.pageView) == true, "at \(point)")
         }
@@ -432,7 +432,22 @@ import Testing
         #expect(content.hitTest(content.convert(middle, to: content.superview)) === controller.pill)
         controller.perform(.toggleRail)
         window.layoutIfNeeded()
-        #expect(controller.pill.frame.minX == 12)
+        #expect(controller.pill.frame.minX == Rail.inset + Rail.slimWidth + 12)
+    }
+    @Test func theSlimRailHasThePillBesideIt() throws {
+        let tabs = TabManager(profile: .temporary(), keepsSpare: false)
+        tabs.newTab(nil, activate: true)
+        let controller = make(tabs)
+        let window = try #require(controller.window)
+        let content = try #require(window.contentView)
+        controller.pill.show(url: URL(string: "https://example.com"))
+        holdShift(in: controller)
+        window.layoutIfNeeded()
+        #expect(!controller.pill.isHidden)
+        #expect(controller.pill.frame.minX == Rail.inset + Rail.slimWidth + 12)
+        #expect(controller.pill.frame.minX > controller.rail.frame.maxX)
+        let middle = NSPoint(x: controller.pill.frame.midX, y: controller.pill.frame.midY)
+        #expect(content.hitTest(content.convert(middle, to: content.superview)) === controller.pill)
     }
     @Test func aHoverRailStillHidesThePillAndPinningItBringsItBack() {
         let tabs = TabManager(profile: .temporary(), keepsSpare: false)
@@ -544,7 +559,7 @@ import Testing
         controller.perform(.toggleRail)
         #expect(!controller.pill.isHidden)
         window.layoutIfNeeded()
-        #expect(controller.pill.frame.minX == 12)
+        #expect(controller.pill.frame.minX == Rail.inset + Rail.slimWidth + 12)
     }
     @Test func aLoadShowsBesideAPinnedRail() async {
         let (controller, tab) = await windowWithASettledPage()

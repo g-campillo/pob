@@ -87,17 +87,40 @@ import Testing
         rail.tabList.isHidden = true
         #expect(frame(of: rail.settingsButton) == settings) // neither list
     }
+    @Test func aNewWindowShowsTheSlimRail() throws {
+        let tabs = TabManager(profile: .temporary(), keepsSpare: false)
+        tabs.newTab(nil, activate: true)
+        let controller = WindowController(appearance: testAppearance(), tabs: tabs)
+        let content = try #require(controller.window?.contentView)
+        #expect(!controller.rail.isHidden)
+        #expect(controller.rail.isSlim)
+        #expect(controller.railState.visibility == .slim)
+        #expect(controller.rail.frame == NSRect(x: Rail.inset, y: Rail.inset, width: Rail.slimWidth, height: content.bounds.height - 2 * Rail.inset))
+        #expect(controller.tab?.webView.obscuredContentInsets.left == Rail.slimFootprint)
+        #expect(controller.window?.standardWindowButton(.closeButton)?.isHidden == true)
+    }
     @Test func pinningMovesThePageOverAndHoverDoesNot() {
         let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".json")
         let model = AppearanceModel(store: SettingsStore(fileURL: url), reduceTransparency: false)
         let tabs = TabManager(profile: .temporary(), keepsSpare: false)
         tabs.newTab(nil, activate: true)
         let controller = WindowController(appearance: model, tabs: tabs)
+        let close = controller.window?.standardWindowButton(.closeButton)
+        #expect(controller.tab?.webView.obscuredContentInsets.left == Rail.slimFootprint)
+
         controller.perform(.toggleRail)
-        #expect(controller.tab?.webView.obscuredContentInsets.left == 256)
-        #expect(controller.window?.standardWindowButton(.closeButton)?.isHidden == false)
+        #expect(controller.tab?.webView.obscuredContentInsets.left == Rail.footprint)
+        #expect(controller.rail.frame.width == Rail.width)
+        #expect(close?.isHidden == false)
+
         controller.perform(.toggleRail)
-        #expect(controller.tab?.webView.obscuredContentInsets.left == 0)
+        #expect(controller.tab?.webView.obscuredContentInsets.left == Rail.slimFootprint)
+        #expect(controller.rail.frame.width == Rail.slimWidth)
+        #expect(close?.isHidden == true)
+
+        controller.revealRailImmediately()
+        #expect(controller.rail.frame.width == Rail.width)
+        #expect(controller.tab?.webView.obscuredContentInsets.left == Rail.slimFootprint)
     }
 
     @Test func revealingImmediatelyPutsTheRailInPlaceForPopovers() {
@@ -107,9 +130,11 @@ import Testing
         controller.revealRailImmediately()
         #expect(controller.rail.isHidden == false)
         #expect(controller.rail.frame.minX == Rail.inset)
+        #expect(controller.rail.frame.width == Rail.width)
+        #expect(!controller.rail.isSlim)
     }
 
-    // MARK: Smooth animations, where the rail is still on screen while it slides out
+    // MARK: Smooth animations, where the width springs
 
     private func pinned() -> WindowController {
         let tabs = TabManager(profile: .temporary(), keepsSpare: false)
@@ -118,52 +143,47 @@ import Testing
         controller.perform(.toggleRail)
         return controller
     }
-    @Test func theRailStaysUpWhileItSlidesOutAndThenHides() async {
+    @Test func unpinningNarrowsTheRailAndLeavesItUp() async {
         let controller = pinned()
         withMotion(.smooth) {
             controller.perform(.toggleRail)
-            #expect(!controller.rail.isHidden)
-            controller.applyRailState() // nothing changed, and the slide mustn't be cut short
-            #expect(!controller.rail.isHidden)
+            #expect(controller.rail.frame.width > Rail.slimWidth) // still on its way
+            controller.applyRailState() // nothing changed, and the change mustn't be cut short
+            #expect(controller.rail.frame.width > Rail.slimWidth)
         }
-        #expect(await eventually { controller.rail.isHidden })
-        #expect(controller.rail.frame.minX == -(Rail.width + Rail.inset))
-    }
-    @Test func showingTheRailAgainMidSlideKeepsIt() async throws {
-        let controller = pinned()
-        withMotion(.smooth) {
-            controller.perform(.toggleRail)
-            controller.perform(.toggleRail)
-        }
-        try await Task.sleep(for: .milliseconds(700)) // both slides have ended by now
+        #expect(await eventually { controller.rail.frame.width == Rail.slimWidth })
         #expect(!controller.rail.isHidden)
-        #expect(controller.rail.frame.minX == Rail.inset)
+    }
+    @Test func pinningAgainMidChangeEndsWide() async throws {
+        let controller = pinned()
+        withMotion(.smooth) {
+            controller.perform(.toggleRail)
+            controller.perform(.toggleRail)
+        }
+        try await Task.sleep(for: .milliseconds(700)) // both changes have ended by now
+        #expect(controller.rail.frame.width == Rail.width)
         #expect(controller.window?.standardWindowButton(.closeButton)?.alphaValue == 1)
     }
-    @Test func hidingTheRailMidSlideInStillHidesIt() async {
+    @Test func unpinningMidWideningEndsSlim() async {
         let tabs = TabManager(profile: .temporary(), keepsSpare: false)
         tabs.newTab(nil, activate: true)
         let controller = WindowController(appearance: testAppearance(), tabs: tabs)
         withMotion(.smooth) {
             controller.perform(.toggleRail)
-            #expect(!controller.rail.isHidden)
             controller.perform(.toggleRail)
-            #expect(!controller.rail.isHidden)
         }
-        #expect(await eventually { controller.rail.isHidden })
-        #expect(controller.rail.frame.minX == -(Rail.width + Rail.inset)) // it slid back out before it went
+        #expect(await eventually { controller.rail.frame.width == Rail.slimWidth })
     }
-    /// A popover anchors to the rail, so this can't wait for a slide.
-    @Test func revealingImmediatelyStopsASlideOut() async throws {
+    /// A popover anchors to the rail, so this can't wait for a change.
+    @Test func revealingImmediatelyStopsANarrowing() async throws {
         let controller = pinned()
         withMotion(.smooth) {
             controller.perform(.toggleRail)
             controller.revealRailImmediately()
-            #expect(controller.rail.frame.minX == Rail.inset)
+            #expect(controller.rail.frame.width == Rail.width)
         }
         try await Task.sleep(for: .milliseconds(500))
-        #expect(!controller.rail.isHidden)
-        #expect(controller.rail.frame.minX == Rail.inset)
+        #expect(controller.rail.frame.width == Rail.width)
     }
 
     // MARK: Bookmarks

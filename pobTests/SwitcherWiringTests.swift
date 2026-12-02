@@ -270,7 +270,7 @@ private final class HeldHistory {
         let glass = controller.switcher.subviewsDeep.compactMap { $0 as? NSGlassEffectView }
         #expect(glass.count == 1)
         #expect(glass.first?.style == .regular)
-        #expect(abs((glass.first?.frame.width ?? 0) / controller.switcher.bounds.width - 0.56) < 0.01)
+        #expect(abs((glass.first?.frame.width ?? 0) / (controller.switcher.bounds.width - Rail.slimFootprint) - 0.56) < 0.01) // of the page beside the slim rail
     }
     @Test func theOverlaySitsAboveEverythingElseInTheWindow() throws {
         let (controller, tabs) = make()
@@ -318,21 +318,22 @@ private final class HeldHistory {
         let (controller, _) = make()
         try setWidth(1024, of: controller)
         controller.perform(.openSwitcher)
-        #expect(abs(try panelFrame(in: controller).midX - 512) < 1)
+        #expect(abs(try panelFrame(in: controller).midX - (Rail.slimFootprint + 1024) / 2) < 1)
 
         controller.revealRailImmediately()
         #expect(try panelFrame(in: controller).minX >= controller.rail.frame.maxX)
         #expect(hasKeyboard(controller.switcher.field))
     }
-    @Test func thePanelCentersOnTheWindowAgainOnceTheRailHides() throws {
+    @Test func thePanelCentersOnThePageBesideTheSlimRail() throws {
         let (controller, _) = make()
         try setWidth(1024, of: controller)
         pinRail(in: controller)
         controller.perform(.toggleRail)
         controller.perform(.openSwitcher)
         let panel = try panelFrame(in: controller)
-        #expect(abs(panel.midX - 512) < 1)
-        #expect(abs(panel.width - 0.56 * 1024) < 1)
+        #expect(abs(panel.midX - (Rail.slimFootprint + 1024) / 2) < 1)
+        #expect(abs(panel.width - 0.56 * (1024 - Rail.slimFootprint)) < 1)
+        #expect(panel.minX >= controller.rail.frame.maxX)
     }
 
     // MARK: Return on an empty field
