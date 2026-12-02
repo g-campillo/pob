@@ -172,7 +172,7 @@ private final class HeldHistory {
         controller.perform(.focusAddress)
         #expect(!controller.switcher.isHidden)
         #expect(hasKeyboard(controller.switcher.field))
-        #expect(controller.railState.visibility == .hidden)
+        #expect(controller.railState.visibility == .slim)
     }
     /// There's no page to dim, and a click beside the panel has to reach the rail.
     @Test func anEmptyWindowHasNoDimmingToCatchClicks() throws {

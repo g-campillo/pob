@@ -312,7 +312,7 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
             tab.webView.reload()
         case .toggleRail:
             railState.toggleShortcut()
-            if railState.visibility == .hidden {
+            if railState.visibility == .slim {
                 window?.makeFirstResponder(tab?.webView)
             }
             applyRailState()
@@ -348,13 +348,13 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
 
     /// Popovers anchor to the rail, so it has to be in place before one opens.
     func revealRailImmediately() {
-        railState.pointerDwelledAtEdge()
+        railState.pointerDwelledOnRail()
         applyRailState(animated: false)
         contentView.layoutSubtreeIfNeeded()
     }
 
     func applyRailState(animated: Bool = true) {
-        let isVisible = railState.visibility != .hidden
+        let isVisible = railState.isWide
         let moves = isVisible != railIsOut
         railIsOut = isVisible
         setWindowButtonsVisible(isVisible)
@@ -487,7 +487,7 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         edgeStrip.onDwell = { [weak self] in
             guard let self else { return }
             railCloseTask?.cancel()
-            railState.pointerDwelledAtEdge()
+            railState.pointerDwelledOnRail()
             applyRailState()
         }
         edgeStrip.onExit = { [weak self] in self?.scheduleRailClose() }

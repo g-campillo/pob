@@ -4,42 +4,62 @@ import Testing
 @testable import pob
 
 @Suite struct RailTests {
-    @Test func edgeOpensAndLeavingCloses() {
-        var state = RailState()
-        state.pointerDwelledAtEdge()
-        #expect(state.visibility == .hover)
-        state.pointerLeftRail()
-        #expect(state.visibility == .hidden)
+    @Test func theRailStartsSlim() {
+        let state = RailState()
+        #expect(state.visibility == .slim)
+        #expect(!state.isWide)
     }
-    @Test func shortcutPinsAndHides() {
+    @Test func aDwellWidensTheRailAndLeavingMakesItSlim() {
+        var state = RailState()
+        state.pointerDwelledOnRail()
+        #expect(state.visibility == .hover)
+        #expect(state.isWide)
+        state.pointerLeftRail()
+        #expect(state.visibility == .slim)
+    }
+    @Test func aDwellOnAPinnedRailChangesNothing() {
+        var state = RailState()
+        state.toggleShortcut()
+        state.pointerDwelledOnRail()
+        #expect(state.visibility == .pinned)
+    }
+    @Test func shortcutPinsAndMakesItSlimAgain() {
         var state = RailState()
         state.toggleShortcut()
         #expect(state.visibility == .pinned)
         state.pointerLeftRail()
         #expect(state.visibility == .pinned)
         state.toggleShortcut()
-        #expect(state.visibility == .hidden)
+        #expect(state.visibility == .slim)
     }
     @Test func shortcutPinsARailOpenOnHover() {
         var state = RailState()
-        state.pointerDwelledAtEdge()
+        state.pointerDwelledOnRail()
         state.toggleShortcut()
         #expect(state.visibility == .pinned)
     }
-    @Test func typingKeepsTheRailOpen() {
+    @Test func typingKeepsTheRailWide() {
         var state = RailState()
         state.beginEditingAddress()
         #expect(state.visibility == .hover)
         state.pointerLeftRail()
         #expect(state.visibility == .hover)
         state.endEditingAddress(pointerInsideRail: false)
-        #expect(state.visibility == .hidden)
+        #expect(state.visibility == .slim)
     }
-    @Test func finishingWithThePointerInsideKeepsItOpen() {
+    @Test func finishingWithThePointerInsideKeepsItWide() {
         var state = RailState()
         state.beginEditingAddress()
         state.endEditingAddress(pointerInsideRail: true)
         #expect(state.visibility == .hover)
+    }
+    @Test func unpinningEndsAnEdit() {
+        var state = RailState()
+        state.beginEditingAddress()
+        state.toggleShortcut()
+        state.toggleShortcut()
+        #expect(state.visibility == .slim)
+        #expect(!state.isEditingAddress)
     }
     @Test func edgeStripNeverTakesClicks() {
         let strip = EdgeStrip(frame: NSRect(x: 0, y: 0, width: 8, height: 400))

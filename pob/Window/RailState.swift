@@ -1,35 +1,41 @@
 enum RailVisibility {
-    case hidden
+    /// Only the tabs' icons show, and the page sits beside them.
+    case slim
+    /// Wide, over the page, while the pointer or the address field needs it.
     case hover
+    /// Wide, with the page beside it.
     case pinned
 }
 
 struct RailState: Equatable {
-    private(set) var visibility: RailVisibility = .hidden
+    private(set) var visibility: RailVisibility = .slim
     private(set) var isEditingAddress = false
 
-    mutating func pointerDwelledAtEdge() {
-        if visibility == .hidden {
+    /// The whole rail shows, not just the icons.
+    var isWide: Bool { visibility != .slim }
+
+    mutating func pointerDwelledOnRail() {
+        if visibility == .slim {
             visibility = .hover
         }
     }
 
     mutating func pointerLeftRail() {
         if visibility == .hover, !isEditingAddress {
-            visibility = .hidden
+            visibility = .slim
         }
     }
 
     mutating func toggleShortcut() {
-        visibility = visibility == .pinned ? .hidden : .pinned
-        if visibility == .hidden {
+        visibility = visibility == .pinned ? .slim : .pinned
+        if visibility == .slim {
             isEditingAddress = false
         }
     }
 
     mutating func beginEditingAddress() {
         isEditingAddress = true
-        if visibility == .hidden {
+        if visibility == .slim {
             visibility = .hover
         }
     }
@@ -37,7 +43,7 @@ struct RailState: Equatable {
     mutating func endEditingAddress(pointerInsideRail: Bool) {
         isEditingAddress = false
         if visibility == .hover, !pointerInsideRail {
-            visibility = .hidden
+            visibility = .slim
         }
     }
 }
