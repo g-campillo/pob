@@ -211,6 +211,144 @@ import Testing
         #expect(abs(scroll.frame.height - BookmarksSection.maxListHeight) <= 0.5)
         #expect(settingsButtonInRail(of: controller).minY < 20)
     }
+
+    // MARK: The slim rail
+
+    /// A rail on its own, showing a profile and one active tab, as a window's rail does. It has no superview, so
+    /// `hitTest` takes rail coordinates.
+    private func railShowingOneTab(width: CGFloat = Rail.width) -> Rail {
+        let rail = Rail(frame: NSRect(x: 0, y: 0, width: width, height: 600))
+        rail.update(profileName: "Me", isPrivate: false) // with no name, the profile button has no width
+        let record = TabRecord(title: "One")
+        rail.tabList.update(records: [record], activeID: record.id)
+        return rail
+    }
+    private func tabTable(in rail: Rail) throws -> NSTableView {
+        try #require(rail.tabList.subviewsDeep.compactMap { $0 as? NSTableView }.first)
+    }
+    /// The views behind what a screen reader reaches from the rail, walking each element's children as it does. It
+    /// starts from a view that holds the rail, as a window does. A control shows up as its cell.
+    private func accessibleViews(in rail: Rail) -> [NSView] {
+        func children(of element: Any) -> [Any] {
+            let attribute = NSAccessibility.Attribute.children.rawValue
+            return (element as? NSObject)?.perform(NSSelectorFromString("accessibilityAttributeValue:"), with: attribute)?.takeUnretainedValue() as? [Any] ?? []
+        }
+        func views(under element: Any) -> [NSView] {
+            children(of: element).flatMap { child in
+                [child as? NSView ?? (child as? NSCell)?.controlView].compactMap { $0 } + views(under: child)
+            }
+        }
+        let holder = NSView(frame: rail.frame)
+        holder.addSubview(rail)
+        defer { rail.removeFromSuperview() }
+        return views(under: holder)
+    }
+
+    @Test func theSlimRailsSizes() {
+        #expect(Rail.slimFootprint == 70)
+        #expect(Rail.footprint == 256)
+    }
+    @Test func everythingKeepsItsPlaceAtBothWidths() {
+        let rail = Rail(frame: NSRect(x: 0, y: 0, width: Rail.width, height: 600))
+        func frames() -> [NSRect] {
+            rail.layoutSubtreeIfNeeded()
+            return [rail.tabList, rail.settingsButton, rail.addressField].map { rail.convert($0.bounds, from: $0) }
+        }
+        let wide = frames()
+        rail.setSlim(true, animated: false)
+        rail.frame.size.width = Rail.slimWidth
+        #expect(frames() == wide)
+    }
+    @Test func theSlimRailFadesAllButTheTabs() throws {
+        let rail = Rail(frame: NSRect(x: 0, y: 0, width: Rail.width, height: 600))
+        let back = try #require(rail.subviewsDeep.first { $0.accessibilityLabel() == "Back" })
+        let rows = [rail.addressField, rail.settingsButton, back].map(\.superview) // the address, bottom and top rows
+        rail.setSlim(true, animated: false)
+        #expect(rail.bookmarks.alphaValue == 0)
+        #expect(rows.map { $0?.alphaValue } == [0, 0, 0])
+        #expect(rail.tabList.alphaValue == 1)
+        #expect(rail.tabList.isSlim)
+
+        rail.setSlim(false, animated: false)
+        #expect(rail.bookmarks.alphaValue == 1)
+        #expect(rows.map { $0?.alphaValue } == [1, 1, 1])
+        #expect(rail.tabList.alphaValue == 1)
+        #expect(!rail.tabList.isSlim)
+    }
+    @Test func inTheSlimRailOnlyTheTabsTakeClicks() throws {
+        let rail = railShowingOneTab()
+        rail.layoutSubtreeIfNeeded()
+        let controls: [NSView] = [rail.profileButton, rail.addressField, rail.bookmarks.toggleButton]
+        let points = controls.map { control in
+            let frame = rail.convert(control.bounds, from: control)
+            return NSPoint(x: frame.minX + 6, y: frame.midY)
+        }
+        for (control, point) in zip(controls, points) {
+            #expect(rail.hitTest(point)?.isDescendant(of: control) == true)
+        }
+
+        rail.setSlim(true, animated: false)
+        rail.frame.size.width = Rail.slimWidth
+        rail.layoutSubtreeIfNeeded()
+        for point in points {
+            #expect(rail.hitTest(point) === rail)
+        }
+        let table = try tabTable(in: rail)
+        let row = rail.convert(table.rect(ofRow: 0), from: table)
+        #expect(rail.hitTest(NSPoint(x: Rail.slimWidth / 2, y: row.midY))?.isDescendant(of: rail.tabList) == true)
+        #expect(rail.hitTest(NSPoint(x: Rail.slimWidth + 20, y: row.midY)) == nil)
+    }
+    @Test func theSlimRailsIconSitsInItsMiddle() throws {
+        let rail = railShowingOneTab(width: Rail.slimWidth)
+        rail.setSlim(true, animated: false)
+        rail.layoutSubtreeIfNeeded()
+        let row = try #require(tabTable(in: rail).view(atColumn: 0, row: 0, makeIfNecessary: true))
+        row.layoutSubtreeIfNeeded()
+        let icon = try #require(row.subviews.first { $0 is NSImageView })
+        let fill = try #require(row.subviews.first { $0 is ActiveFill })
+        #expect(abs(rail.convert(icon.bounds, from: icon).midX - Rail.slimWidth / 2) <= 1)
+        #expect(abs(rail.convert(fill.bounds, from: fill).midX - Rail.slimWidth / 2) <= 1)
+    }
+    @Test func theGlassClipsItsContent() throws {
+        let glass = try #require(Rail(frame: .zero).subviewsDeep.compactMap { $0 as? NSGlassEffectView }.first)
+        #expect(glass.contentView?.clipsToBounds == true)
+        #expect(glass.cornerRadius == Rail.cornerRadius)
+    }
+    @Test func restingOnTheRailAsksItToWiden() async {
+        let rail = Rail(frame: NSRect(x: 0, y: 0, width: Rail.slimWidth, height: 600))
+        var asks = 0
+        rail.onDwell = { asks += 1 }
+        rail.mouseEntered(with: pointerEvent(.mouseEntered))
+        #expect(asks == 0)
+        #expect(await eventually { asks == 1 })
+    }
+    @Test func passingOverTheRailDoesntAskItToWiden() async throws {
+        let rail = Rail(frame: NSRect(x: 0, y: 0, width: Rail.slimWidth, height: 600))
+        var asks = 0
+        rail.onDwell = { asks += 1 }
+        rail.mouseEntered(with: pointerEvent(.mouseEntered))
+        rail.mouseExited(with: pointerEvent(.mouseExited))
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(asks == 0)
+    }
+    @Test func theSlimRailHidesFadedControlsFromVoiceOver() throws {
+        let rail = railShowingOneTab()
+        let back = try #require(rail.subviewsDeep.first { $0.accessibilityLabel() == "Back" })
+        let newTab = try #require(rail.tabList.subviewsDeep.first { $0.accessibilityLabel() == "New Tab" })
+        let faded = [rail.addressField, back, rail.settingsButton, rail.downloadsButton, newTab, rail.profileButton, rail.bookmarks.toggleButton]
+        let table = try tabTable(in: rail)
+        func isReached(_ view: NSView, in reached: [NSView]) -> Bool { reached.contains { $0 === view } }
+
+        rail.setSlim(true, animated: false)
+        let slim = accessibleViews(in: rail)
+        #expect(isReached(table, in: slim))
+        #expect(faded.filter { isReached($0, in: slim) } == [])
+
+        rail.setSlim(false, animated: false)
+        let wide = accessibleViews(in: rail)
+        #expect(isReached(table, in: wide))
+        #expect(faded.allSatisfy { isReached($0, in: wide) })
+    }
 }
 
 extension NSView {

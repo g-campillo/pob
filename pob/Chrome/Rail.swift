@@ -7,6 +7,13 @@ final class Rail: NSView, NSTextFieldDelegate {
     static let cornerRadius: CGFloat = 18
     /// What the rail takes from the window's left side, with a margin on each side of it.
     static let footprint = width + 2 * inset
+    /// The slim rail shows only the tabs' icons. Half of this is the icon's middle: the stack's 10 pt margin, the row's
+    /// 8 pt inset and half the 18 pt icon.
+    static let slimWidth: CGFloat = 54
+    /// What the slim rail takes from the window's left side, with a margin on each side of it.
+    static let slimFootprint = slimWidth + 2 * inset
+    /// How long the pointer rests on the slim rail before it widens.
+    static let dwell: Duration = .milliseconds(60)
 
     var onSubmit: ((String) -> Void)?
     var onCancel: (() -> Void)?
@@ -18,6 +25,8 @@ final class Rail: NSView, NSTextFieldDelegate {
     var onAddressEndEditing: (() -> Void)?
     var onPointerExit: (() -> Void)?
     var onProfile: (() -> Void)?
+    /// The pointer rested on the rail. The window decides whether that widens it.
+    var onDwell: (() -> Void)?
 
     let addressField: NSTextField = AddressField()
     let tabList = TabListView()
@@ -32,6 +41,12 @@ final class Rail: NSView, NSTextFieldDelegate {
     private lazy var forwardButton = iconButton("chevron.right", label: "Forward", action: #selector(forwardPressed))
     private lazy var reloadButton = iconButton("arrow.clockwise", label: "Reload", action: #selector(reloadPressed))
     private var trackingArea: NSTrackingArea?
+    /// Only the tabs' icons show. Everything else fades and takes no clicks, but keeps its place, so each tab sits
+    /// where it does in the wide rail.
+    private(set) var isSlim = false
+    /// What fades in the slim rail.
+    private var slimHidden: [NSView] = []
+    private var dwellTask: Task<Void, Never>?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -80,9 +95,63 @@ final class Rail: NSView, NSTextFieldDelegate {
         trackingArea = area
     }
 
+    /// A call that changes nothing does nothing, unless it isn't animated. That sets the end state directly, which
+    /// also stops a fade still running.
+    func setSlim(_ slim: Bool, animated: Bool) {
+        guard slim != isSlim || !animated else { return }
+        let changes = slim != isSlim
+        isSlim = slim
+        tabList.setSlim(slim, animated: animated)
+        let alpha: CGFloat = slim ? 0 : 1
+        if animated {
+            Motion.animate(slim ? Motion.fadeOut : Motion.fadeIn) { slimHidden.forEach { $0.alphaValue = alpha } }
+        } else {
+            slimHidden.forEach { $0.alphaValue = alpha }
+        }
+        if changes {
+            NSAccessibility.post(element: self, notification: .layoutChanged) // what a screen reader can reach has changed
+        }
+    }
+
+    /// In the slim rail only the tabs take clicks. A press anywhere else lands on the rail itself, so it reaches
+    /// neither a faded control nor the page under the glass.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        guard isSlim, !hit.isDescendant(of: tabList) else { return hit }
+        return self
+    }
+
+    /// In the slim rail a screen reader skips what has faded, as clicks do. Hiding the rows instead would take them out
+    /// of the stack and move the tabs.
+    override func accessibilityChildren() -> [Any]? {
+        let children = super.accessibilityChildren()
+        guard isSlim else { return children }
+        return children?.filter { child in
+            guard let view = child as? NSView ?? (child as? NSCell)?.controlView else { return true }
+            return !slimHidden.contains { view.isDescendant(of: $0) }
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isOwn(event) else { return }
+        dwellTask?.cancel()
+        dwellTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.dwell)
+            guard !Task.isCancelled else { return }
+            self?.onDwell?()
+        }
+    }
+
     override func mouseExited(with event: NSEvent) {
+        guard isOwn(event) else { return }
+        dwellTask?.cancel()
         guard !tabList.isDragging else { return }
         onPointerExit?()
+    }
+
+    /// Buttons in the rail pass their own enter and exit up the responder chain. Only the rail's own area counts.
+    private func isOwn(_ event: NSEvent) -> Bool {
+        event.trackingArea.map { $0.owner === self } ?? true
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
@@ -120,12 +189,15 @@ final class Rail: NSView, NSTextFieldDelegate {
 
     private func buildGlass() {
         let content = addGlass(cornerRadius: Self.cornerRadius)
+        // The content keeps the wide rail's layout at every width, and the glass shows as much as fits, so nothing
+        // re-lays out while the width changes.
+        content.clipsToBounds = true
         let stack = makeStack()
         content.addSubview(stack)
 
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 10),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -10),
+            stack.widthAnchor.constraint(equalToConstant: Self.width - 20),
             stack.topAnchor.constraint(equalTo: content.topAnchor, constant: 4), // centers the top row on the window buttons
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
         ])
@@ -166,6 +238,7 @@ final class Rail: NSView, NSTextFieldDelegate {
         let stack = NSStackView(views: rows)
         // A gravity area of its own keeps it at the bottom whatever the lists above it show, even neither.
         stack.addView(bottomRow, in: .bottom)
+        slimHidden = [topRow, addressRow, bookmarks, bottomRow]
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8

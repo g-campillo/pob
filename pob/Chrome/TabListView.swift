@@ -148,6 +148,15 @@ final class TabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         return hit
     }
 
+    /// A screen reader skips New Tab in the slim rail too, where it has faded. A control shows up as its cell.
+    override func accessibilityChildren() -> [Any]? {
+        let children = super.accessibilityChildren()
+        guard isSlim else { return children }
+        return children?.filter { child in
+            (child as? NSView ?? (child as? NSCell)?.controlView) !== newTabButton
+        }
+    }
+
     /// Takes the same path as a click.
     func selectRow(_ index: Int) {
         guard rows.indices.contains(index) else { return }
