@@ -202,9 +202,15 @@ final class TabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     /// The pointer is at this point, in window coordinates. Below the last row, or on New Tab, it's on no tab.
+    /// Only the part of the list on show counts, because with more tabs than fit, the rows run on under New Tab.
     func pointerMoved(to windowPoint: NSPoint) {
         guard !isDragging else { return }
-        let row = table.row(at: table.convert(windowPoint, from: nil))
+        let point = table.convert(windowPoint, from: nil)
+        guard table.visibleRect.contains(point) else {
+            setHovered(nil)
+            return
+        }
+        let row = table.row(at: point)
         setHovered(rows.indices.contains(row) ? rows[row].id : nil)
     }
 

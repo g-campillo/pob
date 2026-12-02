@@ -392,6 +392,19 @@ import Testing
         view.pointerMoved(to: NSPoint(x: last.midX, y: last.minY - 20))
         #expect(reports == [records[1].id, nil])
     }
+    /// With more tabs than fit, the rows go on past the list's bottom edge, under New Tab, where nobody can point at them.
+    @Test func onNewTabThePointerIsOnNoTabEvenWhenTheListOverflows() throws {
+        let records = (0..<40).map { TabRecord(title: "Tab \($0)") }
+        let view = listShowing(records, active: records[0].id)
+        var reports: [UUID?] = []
+        view.onHoverChange = { reports.append($0) }
+        let newTab = try #require(view.subviewsDeep.compactMap { $0 as? HoverButton }.first { $0.accessibilityLabel() == "New Tab" })
+
+        view.pointerMoved(to: middle(of: try #require(view.rowFrame(of: records[0].id))))
+        view.pointerMoved(to: newTab.convert(NSPoint(x: newTab.bounds.midX, y: newTab.bounds.midY), to: nil))
+        #expect(reports == [records[0].id, nil])
+        #expect(view.hoveredID == nil)
+    }
     /// The card for the tab under the pointer goes before the tab it shows becomes the active one.
     @Test func aClickLetsGoOfTheTabBeforeItSelects() throws {
         let records = [TabRecord(title: "One"), TabRecord(title: "Two")]
