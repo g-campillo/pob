@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import WebKit
 
@@ -14,6 +15,15 @@ final class TabManager {
     var updateFavicon: (FaviconStore, String, WKWebView) async -> Void = { await $0.update(host: $1, from: $2) }
     /// Replaceable because tests can't start a real capture.
     var isCapturing: (Tab) -> Bool = { $0.isCapturing }
+    /// How wide each tab's picture is, about what the preview card shows.
+    static let previewWidth: CGFloat = 320
+    /// Each tab's picture as it last looked while active, for the rail's preview card. Only in memory. A tab loses
+    /// its picture when it closes, and has none until it first steps down or, in the background, first finishes a load.
+    private(set) var previews: [UUID: NSImage] = [:]
+    /// Replaceable so tests choose the picture.
+    var takePreview: (Tab, @escaping @MainActor (NSImage?) -> Void) -> Void = { tab, done in
+        tab.takePreview(width: TabManager.previewWidth, done)
+    }
 
     private let keepsSpare: Bool
     private var tabs: [UUID: Tab] = [:]
@@ -70,6 +80,7 @@ final class TabManager {
         release(id)
         openers[id] = nil
         linkOpened.remove(id)
+        previews[id] = nil
         changeList { $0.close(id) }
     }
 
@@ -132,6 +143,9 @@ final class TabManager {
                     self?.refreshFavicon(of: tab)
                 }
                 self?.onLoadFinished?(tab)
+                // The active tab gets its picture as it steps down. A background one gets it here, so a ⌘-clicked tab
+                // has one before it's ever shown.
+                if let self, id != list.activeID, !tab.isShowingErrorPage { keepPicture(of: tab, as: id) }
             }
         }
         tab.onProgress = { [weak self] progress, isLoading in
@@ -196,7 +210,8 @@ final class TabManager {
         let previous = list.activeID
         change(&list)
         if list.activeID != previous {
-            if let previous, tabs[previous] != nil {
+            if let previous, let outgoing = tabs[previous] {
+                keepPicture(of: outgoing, as: previous) // before setPhase takes the page out of the window
                 lastActive[previous] = .now
                 setPhase(.background, of: previous)
             }
@@ -212,6 +227,14 @@ final class TabManager {
             }
         }
         onChange?()
+    }
+
+    /// A newer picture replaces the old one, and a failed one leaves none. One that lands after its tab closed is dropped.
+    private func keepPicture(of tab: Tab, as id: UUID) {
+        takePreview(tab) { [weak self] image in
+            guard let self, list.records.contains(where: { $0.id == id }) else { return }
+            previews[id] = image
+        }
     }
 
     /// Brings back a tab that gave up its web view, at the place it left off.

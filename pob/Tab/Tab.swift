@@ -101,6 +101,17 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         return url
     }
 
+    /// What the page shows now, `width` points wide, for the rail's preview card. Nil for a page with nothing loaded.
+    /// It starts at once, so it catches the page as its tab steps down. WebKit paints it in the page's own process,
+    /// so it still arrives after the page has left the window.
+    func takePreview(width: CGFloat, _ done: @escaping @MainActor (NSImage?) -> Void) {
+        guard let url = webView.url, url.scheme != "about" else { return done(nil) }
+        let configuration = WKSnapshotConfiguration()
+        configuration.snapshotWidth = NSNumber(value: Double(width))
+        configuration.afterScreenUpdates = false // a page out of the window may never update the screen again
+        webView.takeSnapshot(with: configuration) { image, _ in done(image) }
+    }
+
     /// Whether the text was found. Wraps around the page.
     func find(_ text: String, backwards: Bool) async -> Bool {
         let configuration = WKFindConfiguration()

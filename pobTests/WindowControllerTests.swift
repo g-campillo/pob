@@ -110,6 +110,17 @@ import WebKit
         #expect(content.subviews[strip - 1] === second.pageView)
         #expect(controller.tab === second)
     }
+    /// The manager takes the page out of the window as its tab steps down, so the picture has to start first.
+    @Test func aTabsPictureIsTakenWhileItsPageIsStillInTheWindow() {
+        let tabs = emptyTabs()
+        var inWindow: [Bool] = []
+        tabs.takePreview = { tab, done in inWindow.append(tab.pageView.window != nil); done(nil) }
+        tabs.newTab(nil, activate: true)
+        let (controller, _) = make(tabs)
+        let second = tabs.newTab(nil, activate: true)
+        #expect(inWindow == [true])
+        #expect(controller.tab === second)
+    }
     @Test func theIncomingPageTakesTheWindowsCurrentLook() {
         let tabs = emptyTabs()
         tabs.newTab(nil, activate: true)

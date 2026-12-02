@@ -469,6 +469,151 @@ import WebKit
         #expect(tabs.phase(of: id) == .active)
         #expect(tabs.list.active?.url?.absoluteString == "https://localhost/page")
     }
+
+    // MARK: Pictures for the preview card
+
+    @Test func aTabThatStepsDownLeavesAPicture() throws {
+        let tabs = manager()
+        let picture = NSImage(size: NSSize(width: 320, height: 200))
+        var asked: [Tab] = []
+        tabs.takePreview = { tab, done in asked.append(tab); done(picture) }
+        let firstTab = tabs.newTab(nil, activate: true)
+        let first = try #require(tabs.list.activeID)
+        tabs.newTab(nil, activate: true)
+        let second = try #require(tabs.list.activeID)
+        #expect(asked.count == 1)
+        #expect(asked.first === firstTab)
+        #expect(tabs.previews[first] === picture)
+        #expect(tabs.previews[second] == nil)
+
+        tabs.activate(first)
+        #expect(tabs.previews[second] === picture)
+        #expect(asked.count == 2)
+    }
+    @Test func aTabOpenedInTheBackgroundHasNoPictureBeforeItsLoadFinishes() {
+        let tabs = manager()
+        let picture = NSImage(size: NSSize(width: 320, height: 200))
+        var asked: [Tab] = []
+        tabs.takePreview = { tab, done in asked.append(tab); done(picture) }
+        tabs.newTab(nil, activate: true)
+        tabs.newTab(nil, activate: false)
+        let background = tabs.list.records[1].id
+        #expect(tabs.previews[background] == nil)
+        #expect(asked.isEmpty)
+    }
+    @Test func aBackgroundTabGetsAPictureWhenItsLoadFinishes() {
+        let tabs = manager()
+        let picture = NSImage(size: NSSize(width: 320, height: 200))
+        var asked: [Tab] = []
+        tabs.takePreview = { tab, done in asked.append(tab); done(picture) }
+        tabs.newTab(nil, activate: true)
+        let tab = tabs.newTab(nil, activate: false)
+        let background = tabs.list.records[1].id
+        tab.onLoadFinished?()
+        #expect(asked.count == 1)
+        #expect(asked.first === tab)
+        #expect(tabs.previews[background] === picture)
+    }
+    @Test func theActiveTabsFinishedLoadTakesNoPicture() {
+        let tabs = manager()
+        let picture = NSImage(size: NSSize(width: 320, height: 200))
+        var asked: [Tab] = []
+        tabs.takePreview = { tab, done in asked.append(tab); done(picture) }
+        let tab = tabs.newTab(nil, activate: true)
+        tab.onLoadFinished?()
+        #expect(asked.isEmpty)
+    }
+    @Test func aRealBackgroundPageLeavesAPicture() async throws {
+        let tabs = manager()
+        let active = tabs.newTab(nil, activate: true)
+        active.pageView.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+        let tab = tabs.newTab(nil, activate: false)
+        let background = tabs.list.records[1].id
+        await finishLoading(tab) { tab.webView.loadHTMLString("<body style='background:#3c3'>", baseURL: URL(string: "https://localhost/")) }
+        for _ in 0..<50 where tabs.previews[background] == nil { try await Task.sleep(for: .milliseconds(100)) }
+        let picture = try #require(tabs.previews[background])
+        #expect(picture.size.width == TabManager.previewWidth)
+    }
+    @Test func closingATabDropsItsPicture() throws {
+        let tabs = manager()
+        let picture = NSImage(size: NSSize(width: 320, height: 200))
+        tabs.takePreview = { _, done in done(picture) }
+        tabs.newTab(nil, activate: true)
+        let first = try #require(tabs.list.activeID)
+        tabs.newTab(nil, activate: true)
+        #expect(tabs.previews[first] === picture)
+        tabs.close(first)
+        #expect(tabs.previews[first] == nil)
+    }
+    @Test func closingTheActiveTabTakesNoPictureOfIt() throws {
+        let tabs = manager()
+        let picture = NSImage(size: NSSize(width: 320, height: 200))
+        var asked: [Tab] = []
+        tabs.takePreview = { tab, done in asked.append(tab); done(picture) }
+        let firstTab = tabs.newTab(nil, activate: true)
+        tabs.newTab(nil, activate: true)
+        tabs.close(try #require(tabs.list.activeID))
+        #expect(asked.count == 1)
+        #expect(asked.first === firstTab)
+    }
+    @Test func aPictureThatLandsAfterItsTabClosedIsDropped() throws {
+        let tabs = manager()
+        let picture = NSImage(size: NSSize(width: 320, height: 200))
+        var kept: [@MainActor (NSImage?) -> Void] = []
+        tabs.takePreview = { _, done in kept.append(done) }
+        tabs.newTab(nil, activate: true)
+        let first = try #require(tabs.list.activeID)
+        tabs.newTab(nil, activate: true)
+        tabs.close(first)
+        let done = try #require(kept.first)
+        done(picture)
+        #expect(tabs.previews[first] == nil)
+    }
+    @Test func aFailedPictureLeavesNone() throws {
+        let tabs = manager()
+        let picture = NSImage(size: NSSize(width: 320, height: 200))
+        var answers: [NSImage?] = [picture]
+        tabs.takePreview = { _, done in done(answers.isEmpty ? nil : answers.removeFirst()) }
+        tabs.newTab(nil, activate: true)
+        let first = try #require(tabs.list.activeID)
+        tabs.newTab(nil, activate: true)
+        let second = try #require(tabs.list.activeID)
+        #expect(tabs.previews[first] === picture)
+        tabs.activate(first)
+        tabs.activate(second)
+        #expect(tabs.previews[first] == nil)
+    }
+    @Test func aSavedTabKeepsItsPicture() throws {
+        let tabs = manager()
+        let picture = NSImage(size: NSSize(width: 320, height: 200))
+        tabs.takePreview = { _, done in done(picture) }
+        tabs.newTab(nil, activate: true)
+        let first = try #require(tabs.list.activeID)
+        tabs.newTab(nil, activate: true)
+        tabs.updatePhases(now: Date().addingTimeInterval(700), memoryPressure: false)
+        tabs.updatePhases(now: Date().addingTimeInterval(800), memoryPressure: true)
+        #expect(tabs.liveTab(first) == nil)
+        #expect(tabs.previews[first] === picture)
+    }
+    @Test func aPageWithNothingLoadedHasNoPicture() {
+        let tab = Tab(profile: .temporary())
+        var answered = false
+        var picture: NSImage? = NSImage()
+        tab.takePreview(width: 320) { answered = true; picture = $0 }
+        #expect(answered)
+        #expect(picture == nil)
+    }
+    @Test func aRealPageLeavesAPictureOfThePreviewWidth() async throws {
+        let tabs = manager()
+        let first = tabs.newTab(nil, activate: true)
+        let id = try #require(tabs.list.activeID)
+        first.pageView.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+        await finishLoading(first) { first.webView.loadHTMLString("<body style='background:#c33'>", baseURL: URL(string: "https://localhost/")) }
+        tabs.newTab(nil, activate: true)
+        for _ in 0..<50 where tabs.previews[id] == nil { try await Task.sleep(for: .milliseconds(100)) }
+        let picture = try #require(tabs.previews[id])
+        #expect(picture.size.width == TabManager.previewWidth)
+    }
 }
 
 /// `WKNavigationAction` can't be built by hand, and its `dealloc` crashes on an instance WebKit
