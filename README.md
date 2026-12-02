@@ -25,8 +25,8 @@
 
 Each year, most browsers add more toolbars, sidebars, accounts and assistants. pob goes the other way. It does what a work day needs, and nothing more.
 
-- **The page is the app.** There is no toolbar, no tab strip and no title bar.
-- **Controls when you ask.** The rail, the switcher and the pills come up on request, then go away.
+- **The page is the app.** There is no toolbar and no title bar. Your tabs sit in a slim strip of icons at the left.
+- **Controls when you ask.** The full rail, the switcher and the pills come up on request, then go away.
 - **The keyboard first.** Every action has a shortcut, and a key press never waits for an animation.
 - **Fast.** A new tab is ready to type in about 5 ms, and the app opens to its first page in about 0.3 s.
 
@@ -36,7 +36,7 @@ pob is a personal browser for one Mac. It is not notarized, and it has no auto-u
 
 ### A quiet window
 
-- **The rail.** A floating Liquid Glass panel with back, forward, reload, the address field, your bookmarks, your open tabs, the profile, downloads and settings. Move the pointer to the left edge to show it, or press ⌘B to pin it open.
+- **The rail.** A floating Liquid Glass panel with back, forward, reload, the address field, your bookmarks, your open tabs, the profile, downloads and settings. When it's closed, a slim strip of tab icons stays beside the page. Rest the pointer on the strip to open the rail, or press ⌘B to pin it open. Rest the pointer on a background tab to see a preview of it, and click a tab to go to it.
 - **The switcher.** Press ⌘T for one field that searches open tabs, bookmarks, history and commands. Type an address or a search, then press Return.
 - **Shift to peek.** Hold Shift on its own for a moment. Back and forward come up at the top left, and the page's address comes up at the bottom left. Click the address to copy it.
 - **Glass where Apple permits it.** The rail, the switcher, the pills and the popovers use Liquid Glass. The page never does.
@@ -79,7 +79,7 @@ Measured on an Apple M5 Pro with a Debug build.
 | New tab (opens the switcher) | ⌘T |
 | Open the switcher | ⌘K |
 | Address field | ⌘L |
-| Pin or unpin the rail | ⌘B |
+| Pin the rail open, or close it to the strip | ⌘B |
 | Back and forward pill, address pill | Hold ⇧ alone |
 | Close tab, close window | ⌘W, ⇧⌘W |
 | Reopen closed tab | ⇧⌘T |
@@ -95,7 +95,7 @@ Measured on an Apple M5 Pro with a Debug build.
 | Print | ⌘P |
 | Settings | ⌘, |
 
-⌘T, ⇧⌘T, ⌘L, ⌘W, ⇧⌘W, ⌘N, ⇧⌘N, ⌘1–⌘9 and ⌃⇥ always go to pob. For all other shortcuts, the page gets the first chance, so a web app can keep ⌘B for bold. The left edge always opens the rail.
+⌘T, ⇧⌘T, ⌘L, ⌘W, ⇧⌘W, ⌘N, ⇧⌘N, ⌘1–⌘9 and ⌃⇥ always go to pob. For all other shortcuts, the page gets the first chance, so a web app can keep ⌘B for bold. Resting on the strip of tab icons always opens the rail.
 
 ## Build and run
 
@@ -151,7 +151,7 @@ TEST_RUNNER_POB_SPEED=1 xcodebuild test -project pob.xcodeproj -scheme pob -dest
 | Folder | Contents |
 |---|---|
 | `pob/App` | App lifecycle, menu bar, the command list, speed signposts |
-| `pob/Window` | Window setup, transparency, blur, the edge trigger, Shift hold, motion |
+| `pob/Window` | Window setup, transparency, blur, the rail's states, the edge trigger, Shift hold, motion |
 | `pob/Chrome` | Rail, switcher, pills, find bar, popovers, bookmark editors |
 | `pob/Tab` | One web view for each tab, tab lifecycle, address input, error pages |
 | `pob/Profile` | Profiles, bookmarks, history (SQLite with FTS5), session, site settings, icons |
