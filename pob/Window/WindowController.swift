@@ -40,6 +40,16 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
     /// Where the rail's width is headed. Its frame only gets there once the change ends.
     private var railIsWide = false
     private var railCloseTask: Task<Void, Never>?
+    /// A background tab's picture, beside its row while the rail is wide.
+    let previewCard = TabPreviewCard()
+    /// How long the pointer rests on a tab before its card shows. Replaceable so tests needn't wait it out.
+    var previewDelay: Duration = .milliseconds(300)
+    /// The tab the card shows, or nil while it's hidden.
+    private(set) var previewedTab: UUID?
+    private var previewTask: Task<Void, Never>?
+    /// A card came up since the pointer reached the tabs, so the next tab's card comes up at once.
+    private var previewIsWarm = false
+    private lazy var previewTop = previewCard.topAnchor.constraint(equalTo: contentView.topAnchor)
     private(set) var openPopover: NSPopover?
     private var historySearch: Task<Void, Never>?
     private var shownHistory: [HistoryEntry] = []
@@ -357,6 +367,7 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         let isWide = railState.isWide
         let changes = isWide != railIsWide
         railIsWide = isWide
+        if !isWide { hidePreview() }
         setWindowButtonsVisible(isWide)
         updateNavigationPill() // the pill and the window buttons take turns in the corner
         applyPageStyle()
@@ -448,6 +459,15 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         )
         rail.autoresizingMask = [.height]
         contentView.addSubview(rail)
+
+        // Beside the wide rail and over the page, under the find bar and the switcher. It never takes clicks.
+        previewCard.translatesAutoresizingMaskIntoConstraints = false
+        previewCard.isHidden = true
+        contentView.addSubview(previewCard)
+        NSLayoutConstraint.activate([
+            previewCard.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Rail.footprint),
+            previewTop,
+        ])
 
         // It watches the margin left of the slim rail, so a pointer pushed to the screen's edge still widens the rail.
         edgeStrip.frame = NSRect(
@@ -733,6 +753,7 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         rail.tabList.onClose = { [weak self] in self?.tabs.close($0) }
         rail.tabList.onMove = { [weak self] in self?.tabs.move(from: $0, to: $1) }
         rail.tabList.onNewTab = { [weak self] in self?.perform(.openSwitcher) }
+        rail.tabList.onHoverChange = { [weak self] in self?.tabHovered($0) }
         tabs.onChange = { [weak self] in
             self?.updateRailContents()
             self?.onTabsChanged?()
@@ -745,6 +766,7 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         tabs.onActiveProgress = { [weak self] in self?.pill.update(url: self?.tab?.webView.url, progress: $0, isLoading: $1) }
         tabs.onActiveChange = { [weak self] in
             guard let self else { return }
+            hidePreview()
             showActiveTab()
             if tabs.isEmpty { // the window owns what ⇧⌘T brings back, so it stays, and the next ⌘W closes it
                 perform(.openSwitcher)
@@ -752,6 +774,44 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
                 closeSwitcher()
             }
         }
+    }
+
+    /// The pointer moved onto a tab, or off the tabs with nil.
+    private func tabHovered(_ id: UUID?) {
+        previewTask?.cancel()
+        guard let id else { return hidePreview() }
+        guard !previewIsWarm else { return showPreview(of: id) }
+        previewTask = Task { [weak self, previewDelay] in
+            try? await Task.sleep(for: previewDelay)
+            guard !Task.isCancelled else { return }
+            self?.showPreview(of: id)
+        }
+    }
+
+    /// Only a background tab has a card, and only beside the wide rail. The active tab's row hides the card, but
+    /// the next tab's still comes up at once.
+    private func showPreview(of id: UUID) {
+        guard railState.isWide, id != tabs.list.activeID,
+              let record = tabs.list.records.first(where: { $0.id == id }),
+              let row = rail.tabList.rowFrame(of: id) else {
+            previewedTab = nil
+            previewCard.setShown(false, scales: false)
+            return
+        }
+        previewIsWarm = true
+        previewedTab = id
+        previewCard.show(title: TabListView.displayTitle(for: record), host: DomainPill.displayHost(for: record.url), picture: tabs.previews[id])
+        let height = previewCard.fittingSize.height
+        let middle = contentView.bounds.maxY - contentView.convert(row, from: nil).midY // from the top
+        previewTop.constant = max(Rail.inset, min(middle - height / 2, contentView.bounds.height - Rail.inset - height))
+        previewCard.setShown(true, scales: false)
+    }
+
+    private func hidePreview() {
+        previewTask?.cancel()
+        previewIsWarm = false
+        previewedTab = nil
+        previewCard.setShown(false, scales: false)
     }
 
     /// Puts the active page under the top strip. `TabManager` detaches the tabs it steps down, so the page
