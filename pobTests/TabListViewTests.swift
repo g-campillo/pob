@@ -281,6 +281,86 @@ import Testing
         #expect(shown === favicons.image(forHost: "one.example"))
         #expect(shown !== tile)
     }
+
+    // MARK: The slim look
+
+    private func fill(of row: NSView) -> NSView? { row.subviews.first { $0 is ActiveFill } }
+    private func titleField(of row: NSView) -> NSTextField? { row.subviews.compactMap { $0 as? NSTextField }.first }
+
+    @Test func aSlimRowShowsOnlyItsIcon() throws {
+        let records = [TabRecord(title: "One"), TabRecord(title: "Two")]
+        let view = listShowing(records, active: records[0].id)
+        view.setSlim(true, animated: false)
+        let rows = try rowViews(in: view)
+        try #require(rows.count == 2)
+        for row in rows {
+            #expect(titleField(of: row)?.alphaValue == 0)
+            #expect(closeButton(of: row)?.isHidden == true)
+            #expect(icon(of: row) != nil)
+        }
+        #expect(rows.map(hasFill) == [true, false])
+    }
+    /// The icon stays where it is, so the fill becomes a tile around it rather than a strip across the row.
+    @Test func theActiveRowsFillShrinksToATileInTheSlimList() throws {
+        let records = [TabRecord(title: "One"), TabRecord(title: "Two")]
+        let view = listShowing(records, active: records[0].id)
+        let rows = try rowViews(in: view)
+        view.setSlim(true, animated: false)
+        view.layoutSubtreeIfNeeded()
+        let tile = try #require(fill(of: rows[0]))
+        #expect(tile.frame.minX == 0)
+        #expect(tile.frame.width == TabListView.slimFillWidth)
+
+        view.setSlim(false, animated: false)
+        view.layoutSubtreeIfNeeded()
+        #expect(tile.frame.width == rows[0].bounds.width)
+        #expect(titleField(of: rows[0])?.alphaValue == 1)
+        #expect(closeButton(of: rows[0])?.isHidden == false)
+    }
+    @Test func aRowThatComesInWhileSlimIsSlimToo() throws {
+        let records = [TabRecord(title: "One"), TabRecord(title: "Two")]
+        let view = listShowing(records, active: records[0].id)
+        view.setSlim(true, animated: false)
+        view.update(records: records + [TabRecord(title: "Three")], activeID: records[0].id)
+        let rows = try rowViews(in: view)
+        try #require(rows.count == 3)
+        #expect(titleField(of: rows[2])?.alphaValue == 0)
+        #expect(closeButton(of: rows[2])?.isHidden == true)
+    }
+    @Test func newTabFadesAndTakesNoClicksInTheSlimList() throws {
+        let view = listShowing([TabRecord(title: "One")], active: nil)
+        let newTab = try #require(view.subviewsDeep.compactMap { $0 as? HoverButton }.first { $0.accessibilityLabel() == "New Tab" })
+        let middle = view.convert(NSPoint(x: newTab.bounds.midX, y: newTab.bounds.midY), from: newTab)
+        #expect(view.hitTest(middle)?.isDescendant(of: newTab) == true)
+
+        view.setSlim(true, animated: false)
+        #expect(view.hitTest(middle) === view)
+        #expect(newTab.alphaValue == 0)
+
+        view.setSlim(false, animated: false)
+        #expect(view.hitTest(middle)?.isDescendant(of: newTab) == true)
+        #expect(newTab.alphaValue == 1)
+    }
+    @Test func hoveringASlimRowStillFillsIt() throws {
+        let records = [TabRecord(title: "One"), TabRecord(title: "Two")]
+        let view = listShowing(records, active: records[0].id)
+        view.setSlim(true, animated: false)
+        let rows = try rowViews(in: view)
+        rows[1].mouseEntered(with: pointerEvent(.mouseEntered))
+        #expect(hasFill(rows[1]))
+        #expect(closeButton(of: rows[1])?.isHidden == true)
+    }
+    /// The rows are taken before the fade starts, so nothing lays the list out while it runs.
+    @Test func theTitlesFadeWhenSmooth() async throws {
+        let records = [TabRecord(title: "One"), TabRecord(title: "Two")]
+        let view = listShowing(records, active: records[0].id)
+        let rows = try rowViews(in: view)
+        withMotion(.smooth) {
+            view.setSlim(true, animated: true)
+            #expect(rows.allSatisfy { closeButton(of: $0)?.isHidden == true })
+        }
+        #expect(await eventually { rows.allSatisfy { titleField(of: $0)?.alphaValue == 0 } })
+    }
 }
 
 private final class FakeDrag: NSObject, NSDraggingInfo {

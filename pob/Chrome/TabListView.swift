@@ -21,10 +21,15 @@ final class TabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var onDragEnd: (() -> Void)?
     var favicons: FaviconStore?
     private(set) var isDragging = false
+    /// The fill around a row's icon in the slim rail: the 18 pt icon with 8 pt either side.
+    static let slimFillWidth: CGFloat = 34
+    /// In the slim rail a row shows only its icon, and New Tab fades and takes no clicks.
+    private(set) var isSlim = false
 
     private static let rowType = NSPasteboard.PasteboardType("com.pob.tab-row")
     private let table = ClickOnlyTable()
     private var rows: [ShownTab] = []
+    private let newTabButton = HoverButton(title: "New Tab", image: NSImage(systemSymbolName: "plus", accessibilityDescription: nil) ?? NSImage(), target: nil, action: nil)
 
     var rowCount: Int { rows.count }
 
@@ -54,14 +59,15 @@ final class TabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         scroll.autohidesScrollers = true
         scroll.scrollerStyle = .overlay
 
-        let newTab = HoverButton(title: "New Tab", image: NSImage(systemSymbolName: "plus", accessibilityDescription: nil) ?? NSImage(), target: self, action: #selector(newTabPressed))
-        newTab.isBordered = false
-        newTab.imagePosition = .imageLeading
-        newTab.alignment = .left
-        newTab.contentTintColor = .secondaryLabelColor
-        newTab.setAccessibilityLabel("New Tab")
+        newTabButton.target = self
+        newTabButton.action = #selector(newTabPressed)
+        newTabButton.isBordered = false
+        newTabButton.imagePosition = .imageLeading
+        newTabButton.alignment = .left
+        newTabButton.contentTintColor = .secondaryLabelColor
+        newTabButton.setAccessibilityLabel("New Tab")
 
-        for subview in [scroll, newTab] {
+        for subview in [scroll, newTabButton] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             addSubview(subview)
         }
@@ -69,11 +75,11 @@ final class TabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             scroll.topAnchor.constraint(equalTo: topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: newTab.topAnchor, constant: -2),
-            newTab.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            newTab.trailingAnchor.constraint(equalTo: trailingAnchor),
-            newTab.bottomAnchor.constraint(equalTo: bottomAnchor),
-            newTab.heightAnchor.constraint(equalToConstant: 32),
+            scroll.bottomAnchor.constraint(equalTo: newTabButton.topAnchor, constant: -2),
+            newTabButton.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            newTabButton.trailingAnchor.constraint(equalTo: trailingAnchor),
+            newTabButton.bottomAnchor.constraint(equalTo: bottomAnchor),
+            newTabButton.heightAnchor.constraint(equalToConstant: 32),
         ])
     }
 
@@ -119,6 +125,29 @@ final class TabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         }
     }
 
+    /// A call that changes nothing does nothing, unless it isn't animated. That sets the end state directly, which
+    /// also stops a fade still running.
+    func setSlim(_ slim: Bool, animated: Bool) {
+        guard slim != isSlim || !animated else { return }
+        isSlim = slim
+        for index in 0..<table.numberOfRows {
+            (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? TabRow)?.setSlim(slim, animated: animated)
+        }
+        let alpha: CGFloat = slim ? 0 : 1
+        if animated {
+            Motion.animate(slim ? Motion.fadeOut : Motion.fadeIn) { newTabButton.alphaValue = alpha }
+        } else {
+            newTabButton.alphaValue = alpha
+        }
+    }
+
+    /// New Tab takes no clicks in the slim rail. A press there lands on the list, which does nothing with it.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        if isSlim, let hit, hit.isDescendant(of: newTabButton) { return self }
+        return hit
+    }
+
     /// Takes the same path as a click.
     func selectRow(_ index: Int) {
         guard rows.indices.contains(index) else { return }
@@ -142,6 +171,7 @@ final class TabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         let view = tableView.makeView(withIdentifier: TabRow.identifier, owner: nil) as? TabRow ?? TabRow()
         view.identifier = TabRow.identifier
         view.configure(tab)
+        view.setSlim(isSlim, animated: false)
         view.onClose = { [weak self] in self?.onClose?(tab.id) }
         return view
     }
@@ -210,6 +240,9 @@ private final class TabRow: NSView {
     private let tile = NSImageView()
     private let label = NSTextField(labelWithString: "")
     private let closeButton = HoverButton()
+    private var isSlim = false
+    private lazy var fillTrailing = fill.trailingAnchor.constraint(equalTo: trailingAnchor)
+    private lazy var slimFillWidth = fill.widthAnchor.constraint(equalToConstant: TabListView.slimFillWidth)
     /// The fill shows on the active tab and on the row under the pointer.
     private var isActive = false {
         didSet { showFill() }
@@ -239,7 +272,7 @@ private final class TabRow: NSView {
         }
         NSLayoutConstraint.activate([
             fill.leadingAnchor.constraint(equalTo: leadingAnchor),
-            fill.trailingAnchor.constraint(equalTo: trailingAnchor),
+            fillTrailing,
             fill.topAnchor.constraint(equalTo: topAnchor),
             fill.bottomAnchor.constraint(equalTo: bottomAnchor),
             tile.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
@@ -265,6 +298,27 @@ private final class TabRow: NSView {
         isActive = tab.isActive
         tile.image = tab.icon
         setAccessibilityLabel(tab.title)
+    }
+
+    /// Only the icon shows. The title fades, the close button goes, and the fill shrinks at once to a tile around the icon.
+    func setSlim(_ slim: Bool, animated: Bool) {
+        guard slim != isSlim || !animated else { return }
+        isSlim = slim
+        // Off before on, so the two widths are never both required.
+        if slim {
+            fillTrailing.isActive = false
+            slimFillWidth.isActive = true
+        } else {
+            slimFillWidth.isActive = false
+            fillTrailing.isActive = true
+        }
+        closeButton.isHidden = slim
+        let alpha: CGFloat = slim ? 0 : 1
+        if animated {
+            Motion.animate(slim ? Motion.fadeOut : Motion.fadeIn) { label.alphaValue = alpha }
+        } else {
+            label.alphaValue = alpha
+        }
     }
 
     /// Not in `configure`, which also runs on the row the pointer may be on.
