@@ -21,6 +21,10 @@ final class TabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     var onDragEnd: (() -> Void)?
     var favicons: FaviconStore?
     private(set) var isDragging = false
+    /// The tab under the pointer, or nil once the pointer leaves the rows, a row is clicked, a reorder drag starts or
+    /// that tab goes. It fires only on a change.
+    var onHoverChange: ((UUID?) -> Void)?
+    private(set) var hoveredID: UUID?
     /// The fill around a row's icon in the slim rail: the 18 pt icon with 8 pt either side.
     static let slimFillWidth: CGFloat = 34
     /// In the slim rail a row shows only its icon, and New Tab fades and takes no clicks.
@@ -30,6 +34,7 @@ final class TabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     private let table = ClickOnlyTable()
     private var rows: [ShownTab] = []
     private let newTabButton = HoverButton(title: "New Tab", image: NSImage(systemSymbolName: "plus", accessibilityDescription: nil) ?? NSImage(), target: nil, action: nil)
+    private var hoverArea: NSTrackingArea?
 
     var rowCount: Int { rows.count }
 
@@ -96,6 +101,9 @@ final class TabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
                 host: host, favicon: host.flatMap { favicons?.image(forHost: $0) }
             )
         }
+        if let hoveredID, !rows.contains(where: { $0.id == hoveredID }) {
+            setHovered(nil)
+        }
         if rows.map(\.id) != previous.map(\.id), Motion.isOn {
             // Rows fade and slide in and out. The difference lists removals first, from the bottom up, as the table wants them.
             table.beginUpdates()
@@ -160,6 +168,7 @@ final class TabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     /// Takes the same path as a click.
     func selectRow(_ index: Int) {
         guard rows.indices.contains(index) else { return }
+        setHovered(nil) // a click lets go of the tab before it changes
         onSelect?(rows[index].id)
     }
 
@@ -170,6 +179,48 @@ final class TabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     @objc private func rowClicked() { selectRow(table.clickedRow) }
     @objc private func newTabPressed() { onNewTab?() }
+
+    // MARK: The tab under the pointer
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea {
+            removeTrackingArea(hoverArea)
+        }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { pointerMoved(to: event.locationInWindow) }
+    override func mouseMoved(with event: NSEvent) { pointerMoved(to: event.locationInWindow) }
+
+    /// New Tab passes its own exit up the responder chain. Only the list's own area leaving counts.
+    override func mouseExited(with event: NSEvent) {
+        guard event.trackingArea.map({ $0.owner === self }) ?? true else { return }
+        pointerLeft()
+    }
+
+    /// The pointer is at this point, in window coordinates. Below the last row, or on New Tab, it's on no tab.
+    func pointerMoved(to windowPoint: NSPoint) {
+        guard !isDragging else { return }
+        let row = table.row(at: table.convert(windowPoint, from: nil))
+        setHovered(rows.indices.contains(row) ? rows[row].id : nil)
+    }
+
+    func pointerLeft() { setHovered(nil) }
+
+    /// Where a tab's row is, in window coordinates. Nil for a tab that isn't listed.
+    func rowFrame(of id: UUID) -> NSRect? {
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return nil }
+        return table.convert(table.rect(ofRow: index), to: nil)
+    }
+
+    private func setHovered(_ id: UUID?) {
+        guard id != hoveredID else { return }
+        hoveredID = id
+        onHoverChange?(id)
+    }
 
     // MARK: NSTableViewDataSource and NSTableViewDelegate
 
@@ -193,6 +244,7 @@ final class TabListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
 
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
         isDragging = true
+        setHovered(nil)
     }
 
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {

@@ -361,6 +361,68 @@ import Testing
         }
         #expect(await eventually { rows.allSatisfy { titleField(of: $0)?.alphaValue == 0 } })
     }
+
+    // MARK: The tab under the pointer
+
+    private func middle(of frame: NSRect) -> NSPoint { NSPoint(x: frame.midX, y: frame.midY) }
+
+    @Test func theTabUnderThePointerIsReportedOnceEachTimeItChanges() throws {
+        let records = [TabRecord(title: "One"), TabRecord(title: "Two")]
+        let view = listShowing(records, active: records[0].id)
+        var reports: [UUID?] = []
+        view.onHoverChange = { reports.append($0) }
+        let first = try #require(view.rowFrame(of: records[0].id))
+        let second = try #require(view.rowFrame(of: records[1].id))
+
+        view.pointerMoved(to: middle(of: second))
+        view.pointerMoved(to: middle(of: second))
+        view.pointerMoved(to: middle(of: first))
+        view.pointerLeft()
+        #expect(reports == [records[1].id, records[0].id, nil])
+        #expect(view.hoveredID == nil)
+    }
+    @Test func belowTheLastRowThePointerIsOnNoTab() throws {
+        let records = [TabRecord(title: "One"), TabRecord(title: "Two")]
+        let view = listShowing(records, active: records[0].id)
+        var reports: [UUID?] = []
+        view.onHoverChange = { reports.append($0) }
+        let last = try #require(view.rowFrame(of: records[1].id))
+
+        view.pointerMoved(to: middle(of: last))
+        view.pointerMoved(to: NSPoint(x: last.midX, y: last.minY - 20))
+        #expect(reports == [records[1].id, nil])
+    }
+    /// The card for the tab under the pointer goes before the tab it shows becomes the active one.
+    @Test func aClickLetsGoOfTheTabBeforeItSelects() throws {
+        let records = [TabRecord(title: "One"), TabRecord(title: "Two")]
+        let view = listShowing(records, active: records[0].id)
+        view.pointerMoved(to: middle(of: try #require(view.rowFrame(of: records[1].id))))
+        var events: [String] = []
+        view.onHoverChange = { events.append($0 == nil ? "hover nil" : "hover") }
+        view.onSelect = { _ in events.append("select") }
+
+        view.selectRow(1)
+        #expect(events == ["hover nil", "select"])
+    }
+    @Test func aTabThatGoesTakesTheHoverWithIt() throws {
+        let records = [TabRecord(title: "One"), TabRecord(title: "Two")]
+        let view = listShowing(records, active: records[0].id)
+        var reports: [UUID?] = []
+        view.onHoverChange = { reports.append($0) }
+        view.pointerMoved(to: middle(of: try #require(view.rowFrame(of: records[1].id))))
+
+        view.update(records: [records[0]], activeID: records[0].id)
+        #expect(reports.last == .some(nil))
+        #expect(view.hoveredID == nil)
+    }
+    @Test func aRowFrameIsOnlyForAListedTab() throws {
+        let records = [TabRecord(title: "One"), TabRecord(title: "Two")]
+        let view = listShowing(records, active: records[0].id)
+        #expect(view.rowFrame(of: UUID()) == nil)
+        let first = try #require(view.rowFrame(of: records[0].id))
+        #expect(first.height > 0)
+        #expect(first != view.rowFrame(of: records[1].id))
+    }
 }
 
 private final class FakeDrag: NSObject, NSDraggingInfo {
