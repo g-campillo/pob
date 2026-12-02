@@ -1,6 +1,6 @@
 import AppKit
 
-/// Watches a stretch of the window's left edge for the pointer, which brings the rail out. It never takes clicks, so links there still work.
+/// Watches the margin left of the slim rail for the pointer, which widens the rail. It never takes clicks, so links there still work.
 final class EdgeStrip: NSView {
     static let width: CGFloat = 8
     private static let dwell: Duration = .milliseconds(60)

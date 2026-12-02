@@ -134,6 +134,51 @@ import Testing
         #expect(!controller.rail.isSlim)
     }
 
+    /// A window far off every display, so the real pointer is never over its rail.
+    private func windowAwayFromThePointer() -> WindowController {
+        let tabs = TabManager(profile: .temporary(), keepsSpare: false)
+        tabs.newTab(nil, activate: true)
+        let controller = WindowController(appearance: testAppearance(), tabs: tabs)
+        controller.window?.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        return controller
+    }
+    @Test func restingOnTheSlimRailWidensItAndLeavingNarrowsIt() async throws {
+        let controller = windowAwayFromThePointer()
+        let close = try #require(controller.window?.standardWindowButton(.closeButton))
+        controller.rail.onDwell?()
+        #expect(controller.railState.visibility == .hover)
+        #expect(controller.rail.frame.width == Rail.width)
+        #expect(!controller.rail.isSlim)
+        #expect(!close.isHidden)
+        #expect(controller.tab?.webView.obscuredContentInsets.left == Rail.slimFootprint) // it floats over the page
+
+        controller.rail.onPointerExit?()
+        #expect(await eventually { controller.railState.visibility == .slim })
+        #expect(controller.rail.frame.width == Rail.slimWidth)
+        #expect(controller.rail.isSlim)
+        #expect(close.isHidden)
+    }
+    @Test func restingInTheMarginLeftOfTheSlimRailWidensIt() throws {
+        let controller = windowAwayFromThePointer()
+        let content = try #require(controller.window?.contentView)
+        let strip = controller.edgeStrip
+        #expect(strip.frame.minX == 0)
+        #expect(strip.frame.minY == 0)
+        #expect(strip.frame.width == Rail.inset)
+        #expect(strip.frame.height == content.bounds.height)
+
+        strip.onDwell?()
+        #expect(controller.railState.visibility == .hover)
+        #expect(controller.rail.frame.width == Rail.width)
+    }
+    @Test func restingOnAPinnedRailLeavesItPinned() {
+        let controller = windowAwayFromThePointer()
+        controller.perform(.toggleRail)
+        controller.rail.onDwell?()
+        #expect(controller.railState.visibility == .pinned)
+        #expect(controller.tab?.webView.obscuredContentInsets.left == Rail.footprint)
+    }
+
     // MARK: Smooth animations, where the width springs
 
     private func pinned() -> WindowController {

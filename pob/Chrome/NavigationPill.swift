@@ -7,8 +7,6 @@ final class NavigationPill: NSView {
     /// From the window's top edge, and from the slim rail's right edge.
     static let inset: CGFloat = 12
     static let height: CGFloat = 28
-    /// How far down the window's left edge the pill reaches, plus the same margin again below it.
-    static let clearance = 2 * inset + height
     private static let buttonSize: CGFloat = 24
 
     var onNavigate: ((CommandID) -> Void)?

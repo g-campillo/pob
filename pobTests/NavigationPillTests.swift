@@ -44,10 +44,6 @@ func pillButton(_ label: String, in pill: NavigationPill) -> NSButton? {
         #expect(glass.cornerRadius == NavigationPill.height / 2)
     }
 
-    @Test func theGapBelowThePillMatchesItsMargin() {
-        #expect(NavigationPill.clearance == 52)
-    }
-
     @Test func itsJustBigEnoughForTwoButtons() {
         #expect(NavigationPill().fittingSize == NSSize(width: 56, height: 28))
     }
@@ -99,11 +95,6 @@ func pillButton(_ label: String, in pill: NavigationPill) -> NSButton? {
         await finishLoading(first) { first.load(.url(URL(string: "data:text/html,one")!)) }
         await finishLoading(first) { first.load(.url(URL(string: "data:text/html,two")!)) }
         return (tabs, first)
-    }
-
-    /// The window's own strip along its left edge.
-    func railStrip(in content: NSView) -> EdgeStrip? {
-        content.subviews.compactMap { $0 as? EdgeStrip }.first { $0.frame.width == EdgeStrip.width }
     }
 
     @Test func thePillSitsBesideTheSlimRailLevelWithTheWindowButtons() throws {
@@ -181,29 +172,11 @@ func pillButton(_ label: String, in pill: NavigationPill) -> NSButton? {
         #expect(controller.navigationPill.isHidden)
     }
 
-    @Test func hoveringAtTheEdgePutsTheRailInThePillsPlace() throws {
+    @Test func restingOnTheRailPutsItInThePillsPlace() {
         let controller = controller()
-        let content = try #require(controller.window?.contentView)
-        let strip = try #require(railStrip(in: content))
-        strip.onDwell?()
+        controller.rail.onDwell?()
         #expect(controller.railState.visibility == .hover)
         #expect(controller.navigationPill.isHidden)
-    }
-
-    /// A pointer resting at the top of the left edge is on its way to Back, so the rail's strip ends 12 pt below the pill.
-    @Test func theEdgeStripStopsShortOfThePill() throws {
-        let controller = controller()
-        let window = try #require(controller.window)
-        let content = try #require(window.contentView)
-        let strip = try #require(railStrip(in: content))
-
-        for size in [content.bounds.size, NSSize(width: 700, height: 420)] {
-            window.setContentSize(size)
-            window.layoutIfNeeded()
-            #expect(content.bounds.size == size)
-            #expect(strip.frame.maxY == content.bounds.maxY - NavigationPill.clearance)
-            #expect(controller.navigationPill.frame.minY - strip.frame.maxY == NavigationPill.inset)
-        }
     }
 
     @Test func aWindowWithNoPageHasNoPill() {

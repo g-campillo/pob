@@ -377,14 +377,16 @@ import Testing
         #expect(try index < #require(order.firstIndex(of: controller.rail)))
         #expect(try index < #require(order.firstIndex(of: controller.switcher)))
     }
-    @Test func theRailsStripReachesTheBottomOfTheWindow() throws {
+    @Test func theSlimRailRunsDownTheLeftEdge() throws {
         let tabs = TabManager(profile: .temporary(), keepsSpare: false)
         tabs.newTab(nil, activate: true)
         let controller = make(tabs)
         let content = try #require(controller.window?.contentView)
-        let strips = content.subviews.compactMap { $0 as? EdgeStrip }
-        #expect(strips.count == 1) // the corner has no strip of its own any more
-        #expect(try #require(strips.first).frame.minY == 0)
+        let rail = controller.rail
+        #expect(!rail.isHidden)
+        #expect(rail.frame.minX == Rail.inset)
+        #expect(rail.frame.minY == Rail.inset)
+        #expect(rail.frame.maxY == content.bounds.maxY - Rail.inset)
     }
     @Test func pageLinksInTheCornerStillTakeClicks() throws {
         let tabs = TabManager(profile: .temporary(), keepsSpare: false)

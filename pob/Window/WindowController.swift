@@ -36,7 +36,7 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
     private weak var shownPage: NSView?
     private var blurGate = BlurGate()
     private var fallbackBlurView: NSVisualEffectView?
-    private let edgeStrip = EdgeStrip()
+    let edgeStrip = EdgeStrip()
     /// Where the rail's width is headed. Its frame only gets there once the change ends.
     private var railIsWide = false
     private var railCloseTask: Task<Void, Never>?
@@ -449,13 +449,12 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         rail.autoresizingMask = [.height]
         contentView.addSubview(rail)
 
-        // It stops short of the back and forward pill, so a pointer on its way to Back can't open the rail and put the
-        // close button there.
+        // It watches the margin left of the slim rail, so a pointer pushed to the screen's edge still widens the rail.
         edgeStrip.frame = NSRect(
             x: 0,
             y: 0,
             width: EdgeStrip.width,
-            height: contentView.bounds.height - NavigationPill.clearance
+            height: contentView.bounds.height
         )
         edgeStrip.autoresizingMask = [.height]
         contentView.addSubview(edgeStrip)
@@ -477,12 +476,14 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
     }
 
     private func connectRail() {
-        edgeStrip.onDwell = { [weak self] in
+        let dwelled: () -> Void = { [weak self] in
             guard let self else { return }
             railCloseTask?.cancel()
             railState.pointerDwelledOnRail()
             applyRailState()
         }
+        rail.onDwell = dwelled
+        edgeStrip.onDwell = dwelled
         edgeStrip.onExit = { [weak self] in self?.scheduleRailClose() }
         rail.onPointerExit = { [weak self] in self?.scheduleRailClose() }
         rail.onNavigate = { [weak self] in self?.perform($0) }
