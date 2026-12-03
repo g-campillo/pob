@@ -36,7 +36,7 @@ pob is a personal browser for one Mac. It is not notarized, and it has no auto-u
 
 ### A quiet window
 
-- **The rail.** A floating Liquid Glass panel with back, forward, reload, the address field, your bookmarks, your open tabs, the profile, downloads and settings. When it's closed, a slim strip of icons for search, your bookmarks and your tabs stays beside the page. Rest the pointer on the strip to open the rail, or press ⌘B to pin it open. Rest the pointer on a background tab to see a preview of it, and click a tab to go to it.
+- **The rail.** A floating Liquid Glass panel with back, forward, reload, the address field, your bookmarks, your open tabs, the profile, downloads and settings. When it's closed, a slim strip stays beside the page. It shows a lock when the site is secure, or a warning when it isn't, then icons for search, your bookmarks and your tabs. The page's background color fills the space under the strip. Rest the pointer on the strip to open the rail, or press ⌘B to pin it open. Rest the pointer on a background tab to see a preview of it, and click a tab to go to it.
 - **The switcher.** Press ⌘T for one field that searches open tabs, bookmarks, history and commands. Type an address or a search, then press Return.
 - **Shift to peek.** Hold Shift on its own for a moment. Back and forward come up at the top left, and the page's address comes up at the bottom left. Click the address to copy it.
 - **Glass where Apple permits it.** The rail, the switcher, the pills and the popovers use Liquid Glass. The page never does.
