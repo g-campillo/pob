@@ -9,6 +9,8 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
     let navigationPill = NavigationPill()
     let switcher = SwitcherView()
     let backdrop = BackdropView()
+    /// The page's own color beside it, under the slim or pinned rail.
+    let pageColor = PageColorView()
     let pill = DomainPill()
     /// Holding Shift on its own brings up both pills and lets them take clicks.
     let shiftHold = ShiftHold()
@@ -432,6 +434,12 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         backdrop.autoresizingMask = [.width, .height]
         contentView.addSubview(backdrop)
 
+        // Above the backdrop and behind every page, so it shows only where the page leaves its inset clear.
+        pageColor.wantsLayer = true
+        pageColor.frame = NSRect(x: 0, y: 0, width: Rail.slimFootprint, height: contentView.bounds.height)
+        pageColor.autoresizingMask = [.height]
+        contentView.addSubview(pageColor)
+
         topStrip.frame = NSRect(
             x: 0,
             y: contentView.bounds.height - TopDragStrip.height,
@@ -774,6 +782,7 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         tabs.onChange = { [weak self] in
             guard let self else { return }
             updateRailContents()
+            applyPageColor() // a page's color changes with each page, and as it runs
             if slimRailIsEmpty != railIsGone { applyRailState() } // the first tab came, or the last one went
             onTabsChanged?()
         }
@@ -854,10 +863,24 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         pill.showPage(url: tab?.webView.url, progress: tab?.webView.estimatedProgress ?? 0, isLoading: tab?.webView.isLoading ?? false)
     }
 
+    /// What the page leaves to the rail at its left: a pinned rail's footprint, or the slim rail's.
+    private var pageInset: CGFloat { railState.visibility == .pinned ? Rail.footprint : Rail.slimFootprint }
+
+    /// The active page's own color runs on beside it, under the slim or pinned rail, as see-through as the page. A
+    /// window with no page has nothing beside it.
+    private func applyPageColor() {
+        pageColor.isHidden = tab == nil
+        guard let tab else { return }
+        pageColor.frame = NSRect(x: 0, y: 0, width: pageInset, height: contentView.bounds.height)
+        pageColor.alphaValue = appearance.effective.pageAlpha
+        pageColor.color = tab.pageColor
+    }
+
     private func applyPageStyle() {
+        applyPageColor()
         guard let webView = tab?.webView else { return }
         webView.alphaValue = appearance.effective.pageAlpha
-        webView.obscuredContentInsets.left = railState.visibility == .pinned ? Rail.footprint : Rail.slimFootprint
+        webView.obscuredContentInsets.left = pageInset
     }
 
     private func updateRailContents() {

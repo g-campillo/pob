@@ -64,7 +64,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         webView.isInspectable = true
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
-        webView.underPageBackgroundColor = .clear
+        webView.underPageBackgroundColor = .clear // clear until a page commits, as the blank page is
         webView.autoresizingMask = [.width, .height]
         PrivateAPI.setDrawsBackground(webView, false)
         pageView.autoresizingMask = [.width, .height]
@@ -112,6 +112,10 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
             isErrorPage: isShowingErrorPage
         )
     }
+
+    /// The page's own background color, which the window shows beside the page under the rail. Clear for the blank
+    /// page, which shows the desktop, and before a page commits.
+    var pageColor: NSColor { webView.underPageBackgroundColor ?? .clear }
 
     /// What the page shows now, `width` points wide, for the rail's preview card. Nil for a page with nothing loaded.
     /// It starts at once, so it catches the page as its tab steps down. WebKit paints it in the page's own process,
@@ -180,6 +184,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
             webView.observe(\.canGoBack) { [weak self] _, _ in self?.stateChanged() },
             webView.observe(\.canGoForward) { [weak self] _, _ in self?.stateChanged() },
             webView.observe(\.hasOnlySecureContent) { [weak self] _, _ in self?.stateChanged() },
+            webView.observe(\.underPageBackgroundColor) { [weak self] _, _ in self?.stateChanged() },
             webView.observe(\.estimatedProgress) { [weak self] _, _ in self?.progressChanged() },
             webView.observe(\.isLoading) { [weak self] _, _ in self?.progressChanged() },
         ]
@@ -277,7 +282,11 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         // Only the blank page shows the desktop. Pages with no background of their own get a normal one.
-        PrivateAPI.setDrawsBackground(webView, webView.url?.scheme != "about")
+        let isBlank = webView.url?.scheme == "about"
+        PrivateAPI.setDrawsBackground(webView, !isBlank)
+        // Left alone, WebKit reports the page's own color here, which the window shows beside the page. The blank page
+        // stays clear, as its background is.
+        webView.underPageBackgroundColor = isBlank ? .clear : nil
         webView.pageZoom = webView.url?.host().flatMap { profile.siteSettings[$0].zoom } ?? 1
         let item = webView.backForwardList.currentItem
         if navigation != nil, navigation === errorNavigation {
