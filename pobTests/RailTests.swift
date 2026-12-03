@@ -276,6 +276,185 @@ import Testing
         #expect(controller.switcher.pageInset == 0)
     }
 
+    // MARK: The site's security
+
+    @Test func theSlimRailShowsTheSitesSecurityAboveTheSearchIcon() throws {
+        let rail = railShowingOneTab(width: Rail.slimWidth)
+        rail.setSlim(true, animated: false)
+        rail.showSecurity(.secure)
+        rail.layoutSubtreeIfNeeded()
+        let back = try #require(rail.subviewsDeep.first { $0.accessibilityLabel() == "Back" })
+        let topRow = try #require(back.superview)
+        func frame(_ view: NSView) -> NSRect { rail.convert(view.bounds, from: view) }
+        let icon = frame(rail.slimSecurityIcon)
+        #expect(!rail.slimSecurityIcon.isHidden)
+        #expect(rail.slimSecurityIcon.alphaValue == 1)
+        #expect(icon.width == TabListView.slimFillWidth)
+        #expect(icon.height == 28)
+        #expect(icon.minX == frame(rail.searchButton).minX)
+        #expect(abs(icon.midX - Rail.slimWidth / 2) <= 1)
+        #expect(abs(icon.midY - frame(topRow).midY) <= 0.5) // centered on the top row
+        #expect(icon.minY >= frame(rail.searchButton).maxY) // above it, as the rail isn't flipped
+    }
+    @Test func eachSecurityIconSaysWhatItShows() {
+        let rail = railShowingOneTab()
+        let icons = [rail.slimSecurityIcon, rail.securityIcon]
+        #expect(icons.allSatisfy { $0.isHidden })
+
+        rail.showSecurity(.secure)
+        for icon in icons {
+            #expect(icon.image != nil)
+            #expect(icon.accessibilityLabel() == "Secure connection")
+            #expect(icon.contentTintColor == .secondaryLabelColor)
+        }
+
+        rail.showSecurity(.notSecure)
+        for icon in icons {
+            #expect(icon.image != nil)
+            #expect(icon.accessibilityLabel() == "Not secure")
+            #expect(icon.contentTintColor == .systemOrange)
+        }
+
+        rail.showSecurity(.none)
+        #expect(icons.allSatisfy { $0.isHidden })
+    }
+    @Test func theSecurityIconsTakeNoClicks() {
+        let rail = railShowingOneTab(width: Rail.slimWidth)
+        rail.setSlim(true, animated: false)
+        rail.showSecurity(.notSecure)
+        rail.layoutSubtreeIfNeeded()
+        let icon = rail.convert(rail.slimSecurityIcon.bounds, from: rail.slimSecurityIcon)
+        #expect(rail.hitTest(NSPoint(x: icon.midX, y: icon.midY)) === rail)
+        #expect(rail.securityIcon.hitTest(.zero) == nil)
+        #expect(rail.slimSecurityIcon.hitTest(.zero) == nil)
+    }
+    @Test func theWideRailShowsTheSecurityAtTheAddressFieldsLeftEnd() throws {
+        let rail = Rail(frame: NSRect(x: 0, y: 0, width: Rail.width, height: 600))
+        let fill = try #require(rail.addressField.superview)
+        func frame(_ view: NSView) -> NSRect {
+            rail.layoutSubtreeIfNeeded()
+            return rail.convert(view.bounds, from: view)
+        }
+        /// The field's alignment rect, which its constraints place. A text field's frame reaches 2 pt past it.
+        func fieldInset() -> CGFloat {
+            let fillFrame = frame(fill) // lays out first
+            let field = rail.addressField
+            return rail.convert(field.alignmentRect(forFrame: field.frame), from: fill).minX - fillFrame.minX
+        }
+        #expect(rail.securityIcon.isHidden)
+        #expect(fieldInset() == 10)
+
+        rail.showSecurity(.secure)
+        #expect(!rail.securityIcon.isHidden)
+        #expect(rail.slimSecurityIcon.isHidden)
+        let icon = frame(rail.securityIcon)
+        #expect(icon.minX - frame(fill).minX == 10)
+        #expect(icon.width == Rail.securityIconWidth)
+        #expect(abs(icon.midY - frame(fill).midY) <= 0.5)
+        #expect(fieldInset() == 30)
+
+        rail.showSecurity(.none)
+        #expect(rail.securityIcon.isHidden)
+        #expect(fieldInset() == 10)
+    }
+    @Test func theSecurityIconsTakeTurnsForVoiceOver() {
+        let rail = railShowingOneTab()
+        rail.showSecurity(.notSecure)
+        func isReached(_ view: NSView, in reached: [NSView]) -> Bool { reached.contains { $0 === view } }
+
+        let wide = accessibleViews(in: rail)
+        #expect(isReached(rail.securityIcon, in: wide))
+        #expect(!isReached(rail.slimSecurityIcon, in: wide))
+
+        rail.setSlim(true, animated: false)
+        let slim = accessibleViews(in: rail)
+        #expect(isReached(rail.slimSecurityIcon, in: slim))
+        #expect(!isReached(rail.securityIcon, in: slim))
+        #expect(rail.slimSecurityIcon.accessibilityLabel() == "Not secure")
+    }
+    /// In a window that shows, because a fade's end only comes there.
+    @Test func theSlimSecurityIconFadesWithTheRail() async throws {
+        let window = offscreenWindow()
+        defer { window.close() }
+        let content = try #require(window.contentView)
+        let rail = railShowingOneTab(width: Rail.slimWidth)
+        content.addSubview(rail)
+        rail.setSlim(true, animated: false)
+        rail.showSecurity(.secure)
+
+        withMotion(.smooth) {
+            rail.setSlim(false, animated: true)
+            #expect(!rail.slimSecurityIcon.isHidden) // still fading
+        }
+        #expect(await eventually { rail.slimSecurityIcon.isHidden })
+
+        withMotion(.smooth) {
+            rail.setSlim(true, animated: true)
+            #expect(!rail.slimSecurityIcon.isHidden)
+        }
+        #expect(await eventually { rail.slimSecurityIcon.alphaValue == 1 })
+    }
+    @Test func theRailShowsTheActivePagesSecurity() async throws {
+        let controller = windowAwayFromThePointer()
+        let tab = try #require(controller.tab)
+        let rail = controller.rail
+        #expect(rail.security == .none)
+        #expect(rail.slimSecurityIcon.isHidden)
+
+        await finishLoading(tab) { tab.webView.loadHTMLString("<p>x</p>", baseURL: URL(string: "https://localhost/")) }
+        #expect(rail.security == .secure)
+        #expect(!rail.slimSecurityIcon.isHidden)
+        #expect(rail.slimSecurityIcon.accessibilityLabel() == "Secure connection")
+
+        await finishLoading(tab) { tab.webView.loadHTMLString("<p>x</p>", baseURL: URL(string: "http://localhost/")) }
+        #expect(rail.security == .notSecure)
+
+        await finishLoading(tab) { tab.load(.url(URL(string: "about:blank")!)) }
+        #expect(rail.security == .none)
+        #expect(rail.slimSecurityIcon.isHidden)
+    }
+    @Test func switchingTabsShowsThatPagesSecurity() async {
+        let tabs = TabManager(profile: .temporary(), keepsSpare: false)
+        let first = tabs.newTab(nil, activate: true)
+        let second = tabs.newTab(nil, activate: false)
+        await finishLoading(first) { first.webView.loadHTMLString("<p>x</p>", baseURL: URL(string: "https://localhost/")) }
+        await finishLoading(second) { second.webView.loadHTMLString("<p>x</p>", baseURL: URL(string: "http://localhost/")) }
+        let controller = WindowController(appearance: testAppearance(), tabs: tabs)
+        #expect(controller.rail.security == .secure)
+
+        tabs.activateNext()
+        #expect(controller.rail.security == .notSecure)
+    }
+    @Test func usingTheAddressFieldHidesTheSecurityIconUntilItsDone() async throws {
+        let controller = windowAwayFromThePointer()
+        let tab = try #require(controller.tab)
+        let rail = controller.rail
+        let fill = try #require(rail.addressField.superview)
+        await finishLoading(tab) { tab.webView.loadHTMLString("<p>x</p>", baseURL: URL(string: "https://localhost/")) }
+        controller.perform(.toggleRail) // pinned, so the rail stays wide
+        /// The field's alignment rect, which its constraints place. A text field's frame reaches 2 pt past it.
+        func fieldInset() -> CGFloat {
+            controller.window?.layoutIfNeeded()
+            let field = rail.addressField
+            return rail.convert(field.alignmentRect(forFrame: field.frame), from: fill).minX - rail.convert(fill.bounds, from: fill).minX
+        }
+        #expect(!rail.securityIcon.isHidden)
+        #expect(fieldInset() == 30)
+
+        controller.window?.makeFirstResponder(rail.addressField)
+        #expect(rail.securityIcon.isHidden)
+        #expect(fieldInset() == 10)
+
+        controller.window?.makeFirstResponder(tab.webView)
+        #expect(!rail.securityIcon.isHidden)
+        #expect(fieldInset() == 30)
+
+        controller.perform(.focusAddress) // ⌘L
+        #expect(rail.securityIcon.isHidden)
+        controller.rail.onCancel?() // Esc
+        #expect(!rail.securityIcon.isHidden)
+    }
+
     // MARK: Smooth animations, where the width springs
 
     private func pinned() -> WindowController {

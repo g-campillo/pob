@@ -36,6 +36,26 @@ final class Rail: NSView, NSTextFieldDelegate {
     private(set) lazy var settingsButton = iconButton("gearshape", label: "Settings", action: #selector(settingsPressed))
     /// The address row's icon in the slim rail, where the field has faded. A click does what ⌘L does.
     private(set) lazy var searchButton = HoverButton.slimIcon("magnifyingglass", label: "Address", target: self, action: #selector(searchPressed))
+    /// The address field's text starts this far into its fill, and so does the security icon when it shows.
+    static let addressInset: CGFloat = 10
+    /// The security icon's width at the address field's left end. The field's text starts 4 pt after it.
+    static let securityIconWidth: CGFloat = 16
+
+    /// The site's security in the slim rail, over the top row's left end, where the window buttons show in the wide
+    /// rail. A status only: it takes no clicks, and resting on it widens the rail as anywhere on the strip does.
+    let slimSecurityIcon: SecurityIcon = {
+        let icon = SecurityIcon()
+        icon.alphaValue = 0 // the rail starts wide
+        return icon
+    }()
+    /// The site's security at the address field's left end in the wide rail. It makes way while the field is in use.
+    let securityIcon = SecurityIcon()
+    /// What both icons show.
+    private(set) var security: SiteSecurity = .none
+    /// The address field is in use, from its focus until its editing ends.
+    private var isEditingAddress = false
+    /// The address field's left edge in its fill, which moves right while the security icon shows there.
+    private var addressLeading: NSLayoutConstraint?
 
     private(set) lazy var downloadsButton = iconButton("arrow.down.circle", label: "Downloads", action: #selector(downloadsPressed))
 
@@ -43,8 +63,8 @@ final class Rail: NSView, NSTextFieldDelegate {
     private lazy var forwardButton = iconButton("chevron.right", label: "Forward", action: #selector(forwardPressed))
     private lazy var reloadButton = iconButton("arrow.clockwise", label: "Reload", action: #selector(reloadPressed))
     private var trackingArea: NSTrackingArea?
-    /// Only icons show: the tabs', the search icon and the Bookmarks section's. Everything else fades and takes no
-    /// clicks, but keeps its place, so each row sits where it does in the wide rail.
+    /// Only icons show: the site's security, the search icon, the Bookmarks section's and the tabs'. Everything else
+    /// fades and takes no clicks, but keeps its place, so each row sits where it does in the wide rail.
     private(set) var isSlim = false
     /// What fades in the slim rail.
     private var slimHidden: [NSView] = []
@@ -73,6 +93,32 @@ final class Rail: NSView, NSTextFieldDelegate {
         profileButton.image = NSImage(systemSymbolName: isPrivate ? "eye.slash" : "person.crop.circle", accessibilityDescription: nil)
         profileButton.isEnabled = !isPrivate
         profileButton.setAccessibilityLabel("Profile: \(name)")
+    }
+
+    /// Shows the page's security in the slim rail and at the address field's left end.
+    func showSecurity(_ security: SiteSecurity) {
+        self.security = security
+        slimSecurityIcon.show(security)
+        securityIcon.show(security)
+        placeSecurityIcons()
+    }
+
+    /// Selects the whole address for typing, as ⌘L does. `selectText(_:)` never reaches the field's
+    /// `becomeFirstResponder`, so the field's being in use is noted here.
+    func focusAddress() {
+        addressField.selectText(nil)
+        isEditingAddress = addressField.currentEditor() != nil
+        placeSecurityIcons()
+    }
+
+    /// The slim icon shows only in the slim rail. The wide one makes way while the address is in use, so what's typed
+    /// starts at the field's edge. With nothing to say neither shows, and the field has its whole width.
+    private func placeSecurityIcons() {
+        let hasIcon = security != .none
+        slimSecurityIcon.isHidden = !isSlim || !hasIcon
+        let showsWide = hasIcon && !isEditingAddress
+        securityIcon.isHidden = !showsWide
+        addressLeading?.constant = showsWide ? Self.addressInset + Self.securityIconWidth + 4 : Self.addressInset
     }
 
     /// Rows replace the tab list. With none, the tab list comes back.
@@ -109,17 +155,23 @@ final class Rail: NSView, NSTextFieldDelegate {
         let fade = { [self] in
             slimHidden.forEach { $0.alphaValue = alpha }
             searchButton.alphaValue = 1 - alpha
+            slimSecurityIcon.alphaValue = 1 - alpha
         }
         if animated {
-            if slim { searchButton.isHidden = false }
-            // Only a fade that ends wide hides the icon. One cut short by going slim again reports its end too, at once.
+            if slim {
+                searchButton.isHidden = false
+                slimSecurityIcon.isHidden = security == .none
+            }
+            // Only a fade that ends wide hides the icons. One cut short by going slim again reports its end too, at once.
             Motion.animate(slim ? Motion.fadeOut : Motion.fadeIn, fade) { [weak self] in
                 guard let self, !isSlim else { return }
                 searchButton.isHidden = true
+                slimSecurityIcon.isHidden = true
             }
         } else {
             fade()
             searchButton.isHidden = !slim
+            slimSecurityIcon.isHidden = !slim || security == .none
         }
         if changes {
             NSAccessibility.post(element: self, notification: .layoutChanged) // what a screen reader can reach has changed
@@ -128,6 +180,7 @@ final class Rail: NSView, NSTextFieldDelegate {
 
     /// In the slim rail only the icons take clicks: the tabs, the search icon, and the Bookmarks section's icon and rows.
     /// A press anywhere else lands on the rail itself, so it reaches neither a faded control nor the page under the glass.
+    /// The site's security icon is only a status, so a press on it lands on the rail too.
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point) else { return nil }
         guard isSlim else { return hit }
@@ -198,6 +251,8 @@ final class Rail: NSView, NSTextFieldDelegate {
     }
 
     func controlTextDidEndEditing(_ notification: Notification) {
+        isEditingAddress = false
+        placeSecurityIcons()
         onAddressEndEditing?()
     }
 
@@ -218,13 +273,7 @@ final class Rail: NSView, NSTextFieldDelegate {
     }
 
     private func makeStack() -> NSStackView {
-        // The window buttons float over the left of this row, and dragging the empty space moves the window.
-        let dragArea = TopDragStrip()
-        dragArea.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let topRow = NSStackView(views: [dragArea, backButton, forwardButton, reloadButton])
-        topRow.orientation = .horizontal
-        topRow.spacing = 4
-        topRow.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        let (topRow, topButtons) = makeTopRow()
 
         let (addressRow, addressFill) = makeAddressRow()
 
@@ -252,7 +301,7 @@ final class Rail: NSView, NSTextFieldDelegate {
         let stack = NSStackView(views: rows)
         // A gravity area of its own keeps it at the bottom whatever the lists above it show, even neither.
         stack.addView(bottomRow, in: .bottom)
-        slimHidden = [topRow, addressFill, bottomRow]
+        slimHidden = [topButtons, addressFill, bottomRow]
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -261,6 +310,34 @@ final class Rail: NSView, NSTextFieldDelegate {
             row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         return stack
+    }
+
+    /// The window buttons float over the left of this row, and dragging the empty space moves the window. The buttons
+    /// fade in the slim rail and the site's security shows over the row's left end, so the row itself never fades.
+    private func makeTopRow() -> (row: NSView, buttons: NSView) {
+        let dragArea = TopDragStrip()
+        dragArea.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let buttons = NSStackView(views: [dragArea, backButton, forwardButton, reloadButton])
+        buttons.orientation = .horizontal
+        buttons.spacing = 4
+        buttons.translatesAutoresizingMaskIntoConstraints = false
+
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(buttons)
+        row.addSubview(slimSecurityIcon)
+        NSLayoutConstraint.activate([
+            row.heightAnchor.constraint(equalToConstant: 28),
+            buttons.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            buttons.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            buttons.topAnchor.constraint(equalTo: row.topAnchor),
+            buttons.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            slimSecurityIcon.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            slimSecurityIcon.topAnchor.constraint(equalTo: row.topAnchor),
+            slimSecurityIcon.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            slimSecurityIcon.widthAnchor.constraint(equalToConstant: TabListView.slimFillWidth),
+        ])
+        return (row, buttons)
     }
 
     private func makeAddressRow() -> (row: NSView, fill: NSView) {
@@ -279,14 +356,26 @@ final class Rail: NSView, NSTextFieldDelegate {
         addressField.delegate = self
         addressField.setAccessibilityLabel("Address")
         addressField.translatesAutoresizingMaskIntoConstraints = false
-        (addressField as? AddressField)?.onFocus = { [weak self] in self?.onAddressFocus?() }
+        (addressField as? AddressField)?.onFocus = { [weak self] in
+            guard let self else { return }
+            isEditingAddress = true
+            placeSecurityIcons()
+            onAddressFocus?()
+        }
         fill.addSubview(addressField)
+        fill.addSubview(securityIcon)
+        let leading = addressField.leadingAnchor.constraint(equalTo: fill.leadingAnchor, constant: Self.addressInset)
+        addressLeading = leading
 
         NSLayoutConstraint.activate([
             fill.heightAnchor.constraint(equalToConstant: 30),
-            addressField.leadingAnchor.constraint(equalTo: fill.leadingAnchor, constant: 10),
+            leading,
             addressField.trailingAnchor.constraint(equalTo: fill.trailingAnchor, constant: -10),
             addressField.centerYAnchor.constraint(equalTo: fill.centerYAnchor),
+            securityIcon.leadingAnchor.constraint(equalTo: fill.leadingAnchor, constant: Self.addressInset),
+            securityIcon.widthAnchor.constraint(equalToConstant: Self.securityIconWidth),
+            securityIcon.topAnchor.constraint(equalTo: fill.topAnchor),
+            securityIcon.bottomAnchor.constraint(equalTo: fill.bottomAnchor),
         ])
 
         // The fill fades in the slim rail and the icon shows over its left end, so the row itself never fades.

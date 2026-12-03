@@ -331,7 +331,7 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         case .focusAddress:
             railState.beginEditingAddress()
             applyRailState()
-            rail.addressField.selectText(nil)
+            rail.focusAddress()
         case .toggleInspector:
             guard let webView = tab?.webView else { return }
             let opened = PrivateAPI.isInspectorVisible(webView)
@@ -864,6 +864,7 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         updateNavigationPill()
         let webView = tab?.webView
         rail.update(url: webView?.url, canGoBack: webView?.canGoBack ?? false, canGoForward: webView?.canGoForward ?? false)
+        rail.showSecurity(tab?.security ?? .none)
         rail.bookmarks.update(folders: tabs.profile.bookmarks.folders, bookmarks: tabs.profile.bookmarks.all)
         rail.tabList.update(records: tabs.list.records, activeID: tabs.list.activeID)
     }
