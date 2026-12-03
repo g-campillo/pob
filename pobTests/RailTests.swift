@@ -4,6 +4,9 @@ import Testing
 @testable import pob
 
 @Suite struct RailTests {
+    let payroll = Bookmark(id: UUID(), title: "Payroll", url: URL(string: "https://w1.example/")!, folder: "Work")
+    let aardvark = Bookmark(id: UUID(), title: "Aardvark", url: URL(string: "https://a.example/")!, folder: nil)
+
     @Test func theRailStartsSlim() {
         let state = RailState()
         #expect(state.visibility == .slim)
@@ -178,6 +181,29 @@ import Testing
         #expect(controller.railState.visibility == .pinned)
         #expect(controller.tab?.webView.obscuredContentInsets.left == Rail.footprint)
     }
+    @Test func aClickOnTheSlimSearchIconWidensTheRailWithTheAddressSelected() throws {
+        let controller = windowAwayFromThePointer()
+        let rail = controller.rail
+        #expect(!rail.searchButton.isHidden)
+        rail.addressField.stringValue = "example.com"
+        rail.searchButton.performClick(nil)
+        #expect(controller.railState.visibility == .hover)
+        #expect(controller.railState.isEditingAddress)
+        #expect(rail.frame.width == Rail.width)
+        #expect(!rail.isSlim)
+        #expect(rail.searchButton.isHidden)
+        let editor = try #require(rail.addressField.currentEditor())
+        #expect(controller.window?.firstResponder === editor)
+        #expect(editor.selectedRange == NSRange(location: 0, length: 11))
+    }
+    @Test func aClickOnTheSlimBookmarkIconOpensTheSection() {
+        let controller = windowAwayFromThePointer()
+        #expect(!controller.rail.bookmarks.slimToggleButton.isHidden)
+        controller.rail.bookmarks.slimToggleButton.performClick(nil)
+        #expect(controller.rail.bookmarks.isExpanded)
+        #expect(controller.railState.visibility == .slim)
+        #expect(controller.rail.isSlim)
+    }
 
     // MARK: Smooth animations, where the width springs
 
@@ -291,41 +317,85 @@ import Testing
     private func tabTable(in rail: Rail) throws -> NSTableView {
         try #require(rail.tabList.subviewsDeep.compactMap { $0 as? NSTableView }.first)
     }
+    /// `railShowingOneTab`, with its Bookmarks section open on a folder, the bookmark in it and one in no folder.
+    /// Its bookmark rows are Work (open), Payroll and Aardvark.
+    private func railWithBookmarks(width: CGFloat = Rail.width) -> Rail {
+        let rail = railShowingOneTab(width: width)
+        rail.bookmarks.update(folders: ["Work"], bookmarks: [payroll, aardvark])
+        rail.bookmarks.setExpanded(true, animated: false)
+        rail.bookmarks.clickRow(0)
+        return rail
+    }
+    private func bookmarkTable(in rail: Rail) throws -> NSTableView {
+        try #require(rail.bookmarks.subviewsDeep.compactMap { $0 as? NSTableView }.first)
+    }
+    /// The first image view of each bookmark row: its icon.
+    private func bookmarkTiles(in rail: Rail) throws -> [NSView] {
+        let table = try bookmarkTable(in: rail)
+        return try (0..<table.numberOfRows).map { row in
+            let cell = try #require(table.view(atColumn: 0, row: row, makeIfNecessary: true))
+            cell.layoutSubtreeIfNeeded()
+            return try #require(cell.subviews.first { $0 is NSImageView })
+        }
+    }
 
     @Test func theSlimRailsSizes() {
         #expect(Rail.slimFootprint == 70)
         #expect(Rail.footprint == 256)
     }
-    @Test func everythingKeepsItsPlaceAtBothWidths() {
-        let rail = Rail(frame: NSRect(x: 0, y: 0, width: Rail.width, height: 600))
+    @Test func everythingKeepsItsPlaceAtBothWidths() throws {
+        let rail = railWithBookmarks()
+        let table = try bookmarkTable(in: rail)
+        let views: [NSView] = [
+            rail.tabList, rail.settingsButton, rail.addressField, rail.searchButton,
+            rail.bookmarks.toggleButton, rail.bookmarks.slimToggleButton,
+        ]
         func frames() -> [NSRect] {
             rail.layoutSubtreeIfNeeded()
-            return [rail.tabList, rail.settingsButton, rail.addressField].map { rail.convert($0.bounds, from: $0) }
+            return views.map { rail.convert($0.bounds, from: $0) } + (0..<3).map { rail.convert(table.rect(ofRow: $0), from: table) }
+        }
+        func tiles() throws -> [NSRect] {
+            try bookmarkTiles(in: rail).map { rail.convert($0.bounds, from: $0) }
         }
         let wide = frames()
+        let wideTiles = try tiles()
+        #expect(wideTiles.count == 3)
         rail.setSlim(true, animated: false)
         rail.frame.size.width = Rail.slimWidth
         #expect(frames() == wide)
+        let slimTiles = try tiles()
+        #expect(slimTiles.map(\.minY) == wideTiles.map(\.minY)) // its x moves to the icon column on purpose
+        #expect(slimTiles.map(\.height) == wideTiles.map(\.height))
     }
-    @Test func theSlimRailFadesAllButTheTabs() throws {
+    @Test func theSlimRailFadesAllButTheIcons() throws {
         let rail = Rail(frame: NSRect(x: 0, y: 0, width: Rail.width, height: 600))
         let back = try #require(rail.subviewsDeep.first { $0.accessibilityLabel() == "Back" })
-        let rows = [rail.addressField, rail.settingsButton, back].map(\.superview) // the address, bottom and top rows
+        let faded = [rail.addressField, rail.settingsButton, back].map(\.superview) // the address fill, the bottom and top rows
         rail.setSlim(true, animated: false)
-        #expect(rail.bookmarks.alphaValue == 0)
-        #expect(rows.map { $0?.alphaValue } == [0, 0, 0])
+        #expect(faded.map { $0?.alphaValue } == [0, 0, 0])
+        #expect(rail.bookmarks.alphaValue == 1)
+        #expect(rail.bookmarks.isSlim)
+        #expect(rail.bookmarks.toggleButton.alphaValue == 0)
+        #expect(!rail.searchButton.isHidden)
+        #expect(rail.searchButton.alphaValue == 1)
         #expect(rail.tabList.alphaValue == 1)
         #expect(rail.tabList.isSlim)
 
         rail.setSlim(false, animated: false)
+        #expect(faded.map { $0?.alphaValue } == [1, 1, 1])
         #expect(rail.bookmarks.alphaValue == 1)
-        #expect(rows.map { $0?.alphaValue } == [1, 1, 1])
+        #expect(rail.bookmarks.toggleButton.alphaValue == 1)
         #expect(rail.tabList.alphaValue == 1)
+        #expect(rail.searchButton.isHidden)
+        #expect(!rail.bookmarks.isSlim)
         #expect(!rail.tabList.isSlim)
     }
-    @Test func inTheSlimRailOnlyTheTabsTakeClicks() throws {
-        let rail = railShowingOneTab()
+    @Test func inTheSlimRailOnlyTheIconsTakeClicks() throws {
+        let rail = railWithBookmarks()
         rail.layoutSubtreeIfNeeded()
+        let back = try #require(rail.subviewsDeep.first { $0.accessibilityLabel() == "Back" })
+        let column = Rail.slimWidth / 2
+        func y(_ view: NSView) -> CGFloat { rail.convert(view.bounds, from: view).midY }
         let controls: [NSView] = [rail.profileButton, rail.addressField, rail.bookmarks.toggleButton]
         let points = controls.map { control in
             let frame = rail.convert(control.bounds, from: control)
@@ -334,17 +404,35 @@ import Testing
         for (control, point) in zip(controls, points) {
             #expect(rail.hitTest(point)?.isDescendant(of: control) == true)
         }
+        let address = NSPoint(x: column, y: y(rail.addressField))
+        let header = NSPoint(x: column, y: y(rail.bookmarks.toggleButton))
+        #expect(rail.hitTest(address)?.isDescendant(of: rail.addressField) == true) // not the hidden icons
+        #expect(rail.hitTest(header)?.isDescendant(of: rail.bookmarks.toggleButton) == true)
 
         rail.setSlim(true, animated: false)
         rail.frame.size.width = Rail.slimWidth
         rail.layoutSubtreeIfNeeded()
-        for point in points {
+        #expect(rail.hitTest(address)?.isDescendant(of: rail.searchButton) == true)
+        #expect(rail.hitTest(header)?.isDescendant(of: rail.bookmarks.slimToggleButton) == true)
+        let bookmarks = try bookmarkTable(in: rail)
+        for row in 0..<3 {
+            let frame = rail.convert(bookmarks.rect(ofRow: row), from: bookmarks)
+            #expect(rail.hitTest(NSPoint(x: column, y: frame.midY))?.isDescendant(of: bookmarks) == true)
+        }
+        let tabs = try tabTable(in: rail)
+        let tab = rail.convert(tabs.rect(ofRow: 0), from: tabs)
+        #expect(rail.hitTest(NSPoint(x: column, y: tab.midY))?.isDescendant(of: rail.tabList) == true)
+
+        let faded = [
+            NSPoint(x: Rail.slimWidth - 6, y: y(rail.addressField)),
+            NSPoint(x: Rail.slimWidth - 6, y: y(rail.bookmarks.toggleButton)),
+            points[0], // the profile button
+            NSPoint(x: column, y: y(try #require(back.superview))), // the top row
+        ]
+        for point in faded {
             #expect(rail.hitTest(point) === rail)
         }
-        let table = try tabTable(in: rail)
-        let row = rail.convert(table.rect(ofRow: 0), from: table)
-        #expect(rail.hitTest(NSPoint(x: Rail.slimWidth / 2, y: row.midY))?.isDescendant(of: rail.tabList) == true)
-        #expect(rail.hitTest(NSPoint(x: Rail.slimWidth + 20, y: row.midY)) == nil)
+        #expect(rail.hitTest(NSPoint(x: Rail.slimWidth + 20, y: tab.midY)) == nil)
     }
     @Test func theSlimRailsIconSitsInItsMiddle() throws {
         let rail = railShowingOneTab(width: Rail.slimWidth)
@@ -356,6 +444,73 @@ import Testing
         let fill = try #require(row.subviews.first { $0 is ActiveFill })
         #expect(abs(rail.convert(icon.bounds, from: icon).midX - Rail.slimWidth / 2) <= 1)
         #expect(abs(rail.convert(fill.bounds, from: fill).midX - Rail.slimWidth / 2) <= 1)
+    }
+    @Test func theSlimRailsIconsShareTheTabsColumn() throws {
+        let rail = railWithBookmarks(width: Rail.slimWidth)
+        rail.setSlim(true, animated: false)
+        rail.layoutSubtreeIfNeeded()
+        let row = try #require(tabTable(in: rail).view(atColumn: 0, row: 0, makeIfNecessary: true))
+        row.layoutSubtreeIfNeeded()
+        let tabIcon = try #require(row.subviews.first { $0 is NSImageView })
+        let tabFill = try #require(row.subviews.first { $0 is ActiveFill })
+        func frame(_ view: NSView) -> NSRect { rail.convert(view.bounds, from: view) }
+        let column = frame(tabIcon).midX
+        let tiles = try bookmarkTiles(in: rail)
+        #expect(tiles.count == 3)
+        for icon in [rail.searchButton, rail.bookmarks.slimToggleButton] + tiles {
+            #expect(abs(frame(icon).midX - column) <= 1)
+        }
+        #expect(frame(rail.searchButton).width == TabListView.slimFillWidth)
+        #expect(frame(rail.searchButton).minX == frame(tabFill).minX)
+    }
+    @Test func aClickOnTheSearchIconAsksForTheAddress() {
+        let rail = Rail(frame: NSRect(x: 0, y: 0, width: Rail.slimWidth, height: 600))
+        rail.setSlim(true, animated: false)
+        var asked: [CommandID] = []
+        rail.onNavigate = { asked.append($0) }
+        rail.searchButton.performClick(nil)
+        #expect(asked == [.focusAddress])
+    }
+    /// The click goes to the view the window finds under it, as a pointer's does. A window that can become key drops
+    /// a list's first click until it's key, and a test run can't make one key, so the rail sits in a borderless window.
+    @Test func aRealClickOnASlimBookmarkRowOpensItOrItsFolder() throws {
+        let window = offscreenWindow()
+        defer { window.close() }
+        window.setContentSize(NSSize(width: 300, height: 600))
+        let content = try #require(window.contentView)
+        let rail = railShowingOneTab(width: Rail.slimWidth)
+        rail.frame.origin = NSPoint(x: Rail.inset, y: Rail.inset)
+        rail.frame.size.height = content.bounds.height - 2 * Rail.inset
+        content.addSubview(rail)
+        rail.bookmarks.update(folders: ["Work"], bookmarks: [payroll, aardvark])
+        rail.bookmarks.setExpanded(true, animated: false)
+        rail.setSlim(true, animated: false)
+        var opened: [Bookmark] = []
+        var inNewTab: [Bookmark] = []
+        rail.bookmarks.onOpen = { opened.append($0) }
+        rail.bookmarks.onOpenInNewTab = { inNewTab.append($0) }
+        let table = try bookmarkTable(in: rail)
+        func click(row: Int, command: Bool = false) throws {
+            window.layoutIfNeeded()
+            let point = NSPoint(x: Rail.inset + Rail.slimWidth / 2, y: table.convert(table.rect(ofRow: row), to: nil).midY)
+            let hit = try #require(content.hitTest(content.convert(point, to: content.superview)))
+            #expect(hit.isDescendant(of: table))
+            func mouse(_ type: NSEvent.EventType) -> NSEvent {
+                NSEvent.mouseEvent(with: type, location: point, modifierFlags: command ? .command : [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            }
+            window.postEvent(mouse(.leftMouseUp), atStart: false)
+            hit.mouseDown(with: mouse(.leftMouseDown))
+        }
+
+        try click(row: 0)
+        #expect(rail.bookmarks.rows.first == .folder("Work", isOpen: true))
+        try click(row: 2)
+        #expect(opened == [aardvark])
+        try click(row: 1, command: true)
+        #expect(inNewTab == [payroll])
+        #expect(opened == [aardvark])
+        try click(row: 0)
+        #expect(rail.bookmarks.rows.first == .folder("Work", isOpen: false))
     }
     @Test func theGlassClipsItsContent() throws {
         let glass = try #require(Rail(frame: .zero).subviewsDeep.compactMap { $0 as? NSGlassEffectView }.first)
@@ -380,22 +535,33 @@ import Testing
         #expect(asks == 0)
     }
     @Test func theSlimRailHidesFadedControlsFromVoiceOver() throws {
-        let rail = railShowingOneTab()
+        let rail = railWithBookmarks()
         let back = try #require(rail.subviewsDeep.first { $0.accessibilityLabel() == "Back" })
         let newTab = try #require(rail.tabList.subviewsDeep.first { $0.accessibilityLabel() == "New Tab" })
-        let faded = [rail.addressField, back, rail.settingsButton, rail.downloadsButton, newTab, rail.profileButton, rail.bookmarks.toggleButton]
+        let faded = [
+            rail.addressField, back, rail.settingsButton, rail.downloadsButton, newTab, rail.profileButton,
+            rail.bookmarks.toggleButton, rail.bookmarks.addButton, rail.bookmarks.newFolderButton,
+        ]
+        let icons: [NSView] = [rail.searchButton, rail.bookmarks.slimToggleButton]
         let table = try tabTable(in: rail)
+        let bookmarks = try bookmarkTable(in: rail)
         func isReached(_ view: NSView, in reached: [NSView]) -> Bool { reached.contains { $0 === view } }
 
         rail.setSlim(true, animated: false)
         let slim = accessibleViews(in: rail)
         #expect(isReached(table, in: slim))
+        #expect(isReached(bookmarks, in: slim))
+        #expect(icons.allSatisfy { isReached($0, in: slim) })
         #expect(faded.filter { isReached($0, in: slim) } == [])
+        #expect(rail.searchButton.accessibilityLabel() == "Address")
+        #expect(rail.bookmarks.slimToggleButton.accessibilityLabel() == "Bookmarks")
+        #expect(accessibleRows(of: bookmarks).map(\.label) == ["Work", "Payroll", "Aardvark"])
 
         rail.setSlim(false, animated: false)
         let wide = accessibleViews(in: rail)
         #expect(isReached(table, in: wide))
         #expect(faded.allSatisfy { isReached($0, in: wide) })
+        #expect(icons.filter { isReached($0, in: wide) } == [])
     }
 }
 

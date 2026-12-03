@@ -1,5 +1,5 @@
 enum RailVisibility {
-    /// Only the tabs' icons show, and the page sits beside them.
+    /// Only icons show, and the page sits beside them.
     case slim
     /// Wide, over the page, while the pointer or the address field needs it.
     case hover

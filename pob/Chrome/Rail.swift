@@ -7,8 +7,8 @@ final class Rail: NSView, NSTextFieldDelegate {
     static let cornerRadius: CGFloat = 18
     /// What the rail takes from the window's left side, with a margin on each side of it.
     static let footprint = width + 2 * inset
-    /// The slim rail shows only the tabs' icons. Half of this is the icon's middle: the stack's 10 pt margin, the row's
-    /// 8 pt inset and half the 18 pt icon.
+    /// The slim rail shows only icons. Half of this is their middle: the stack's 10 pt margin, a row's 8 pt inset and
+    /// half an 18 pt tab icon.
     static let slimWidth: CGFloat = 54
     /// What the slim rail takes from the window's left side, with a margin on each side of it.
     static let slimFootprint = slimWidth + 2 * inset
@@ -34,6 +34,8 @@ final class Rail: NSView, NSTextFieldDelegate {
     let bookmarks = BookmarksSection()
     let profileButton: NSButton = HoverButton(title: "", target: nil, action: nil)
     private(set) lazy var settingsButton = iconButton("gearshape", label: "Settings", action: #selector(settingsPressed))
+    /// The address row's icon in the slim rail, where the field has faded. A click does what ⌘L does.
+    private(set) lazy var searchButton = HoverButton.slimIcon("magnifyingglass", label: "Address", target: self, action: #selector(searchPressed))
 
     private(set) lazy var downloadsButton = iconButton("arrow.down.circle", label: "Downloads", action: #selector(downloadsPressed))
 
@@ -41,8 +43,8 @@ final class Rail: NSView, NSTextFieldDelegate {
     private lazy var forwardButton = iconButton("chevron.right", label: "Forward", action: #selector(forwardPressed))
     private lazy var reloadButton = iconButton("arrow.clockwise", label: "Reload", action: #selector(reloadPressed))
     private var trackingArea: NSTrackingArea?
-    /// Only the tabs' icons show. Everything else fades and takes no clicks, but keeps its place, so each tab sits
-    /// where it does in the wide rail.
+    /// Only icons show: the tabs', the search icon and the Bookmarks section's. Everything else fades and takes no
+    /// clicks, but keeps its place, so each row sits where it does in the wide rail.
     private(set) var isSlim = false
     /// What fades in the slim rail.
     private var slimHidden: [NSView] = []
@@ -102,23 +104,35 @@ final class Rail: NSView, NSTextFieldDelegate {
         let changes = slim != isSlim
         isSlim = slim
         tabList.setSlim(slim, animated: animated)
+        bookmarks.setSlim(slim, animated: animated)
         let alpha: CGFloat = slim ? 0 : 1
-        if animated {
-            Motion.animate(slim ? Motion.fadeOut : Motion.fadeIn) { slimHidden.forEach { $0.alphaValue = alpha } }
-        } else {
+        let fade = { [self] in
             slimHidden.forEach { $0.alphaValue = alpha }
+            searchButton.alphaValue = 1 - alpha
+        }
+        if animated {
+            if slim { searchButton.isHidden = false }
+            // Only a fade that ends wide hides the icon. One cut short by going slim again reports its end too, at once.
+            Motion.animate(slim ? Motion.fadeOut : Motion.fadeIn, fade) { [weak self] in
+                guard let self, !isSlim else { return }
+                searchButton.isHidden = true
+            }
+        } else {
+            fade()
+            searchButton.isHidden = !slim
         }
         if changes {
             NSAccessibility.post(element: self, notification: .layoutChanged) // what a screen reader can reach has changed
         }
     }
 
-    /// In the slim rail only the tabs take clicks. A press anywhere else lands on the rail itself, so it reaches
-    /// neither a faded control nor the page under the glass.
+    /// In the slim rail only the icons take clicks: the tabs, the search icon, and the Bookmarks section's icon and rows.
+    /// A press anywhere else lands on the rail itself, so it reaches neither a faded control nor the page under the glass.
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let hit = super.hitTest(point) else { return nil }
-        guard isSlim, !hit.isDescendant(of: tabList) else { return hit }
-        return self
+        guard isSlim else { return hit }
+        let targets: [NSView] = [tabList, searchButton] + bookmarks.slimClickTargets
+        return targets.contains { hit.isDescendant(of: $0) } ? hit : self
     }
 
     /// In the slim rail a screen reader skips what has faded, as clicks do. Hiding the rows instead would take them out
@@ -212,7 +226,7 @@ final class Rail: NSView, NSTextFieldDelegate {
         topRow.spacing = 4
         topRow.heightAnchor.constraint(equalToConstant: 28).isActive = true
 
-        let addressRow = makeAddressRow()
+        let (addressRow, addressFill) = makeAddressRow()
 
         // The list is the part that shrinks and scrolls when the window is short.
         for list in [tabList, suggestions] {
@@ -238,7 +252,7 @@ final class Rail: NSView, NSTextFieldDelegate {
         let stack = NSStackView(views: rows)
         // A gravity area of its own keeps it at the bottom whatever the lists above it show, even neither.
         stack.addView(bottomRow, in: .bottom)
-        slimHidden = [topRow, addressRow, bookmarks, bottomRow]
+        slimHidden = [topRow, addressFill, bottomRow]
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -249,7 +263,7 @@ final class Rail: NSView, NSTextFieldDelegate {
         return stack
     }
 
-    private func makeAddressRow() -> NSView {
+    private func makeAddressRow() -> (row: NSView, fill: NSView) {
         let fill = NSView()
         fill.wantsLayer = true
         fill.layer?.cornerRadius = 9
@@ -274,7 +288,22 @@ final class Rail: NSView, NSTextFieldDelegate {
             addressField.trailingAnchor.constraint(equalTo: fill.trailingAnchor, constant: -10),
             addressField.centerYAnchor.constraint(equalTo: fill.centerYAnchor),
         ])
-        return fill
+
+        // The fill fades in the slim rail and the icon shows over its left end, so the row itself never fades.
+        let row = NSView()
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.addSubview(fill)
+        row.addSubview(searchButton)
+        NSLayoutConstraint.activate([
+            fill.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            fill.trailingAnchor.constraint(equalTo: row.trailingAnchor),
+            fill.topAnchor.constraint(equalTo: row.topAnchor),
+            fill.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+            searchButton.leadingAnchor.constraint(equalTo: row.leadingAnchor),
+            searchButton.topAnchor.constraint(equalTo: row.topAnchor),
+            searchButton.bottomAnchor.constraint(equalTo: row.bottomAnchor),
+        ])
+        return (row, fill)
     }
 
     private func iconButton(_ symbol: String, label: String, action: Selector) -> NSButton {
@@ -291,6 +320,7 @@ final class Rail: NSView, NSTextFieldDelegate {
     @objc private func backPressed() { onNavigate?(.back) }
     @objc private func forwardPressed() { onNavigate?(.forward) }
     @objc private func reloadPressed() { onNavigate?(.reload) }
+    @objc private func searchPressed() { onNavigate?(.focusAddress) }
     @objc private func settingsPressed() { onSettings?() }
     @objc private func downloadsPressed() { onDownloads?() }
     @objc private func profilePressed() { onProfile?() }
