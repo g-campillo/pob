@@ -37,6 +37,31 @@ enum PrivateAPI {
         return webView.value(forKey: "drawsBackground") as? Bool ?? true
     }
 
+    /// WebKit paints a page's obscured inset with a view of its own in the system's background color, over anything
+    /// behind the web view. True for that view, which WebKit names for what it paints.
+    static func isInsetFill(_ view: NSView) -> Bool {
+        view.layer?.name?.hasSuffix("system background color extension") == true
+    }
+
+    /// Makes WebKit's inset fills see-through, so what's behind the web view shows beside the page. Returns how many
+    /// it found, none once a WebKit update makes them some other way, and then the system color stays.
+    @discardableResult
+    static func clearInsetFills(in webView: WKWebView) -> Int {
+        let fills = webView.subviews.filter(isInsetFill)
+        fills.forEach { $0.alphaValue = 0 }
+        return fills.count
+    }
+
+    /// The web view's own background, which WebKit paints behind the page and its inset. Clear lets what's behind the
+    /// web view show beside the page. A page still paints its own background. False when the setter is gone.
+    @discardableResult
+    static func clearBackground(_ webView: WKWebView) -> Bool {
+        let setter = NSSelectorFromString("_setBackgroundColor:")
+        guard webView.responds(to: setter) else { return false }
+        _ = webView.perform(setter, with: NSColor.clear)
+        return true
+    }
+
     static func enableDeveloperExtras(_ configuration: WKWebViewConfiguration) {
         setValue(
             true,
@@ -89,7 +114,7 @@ enum PrivateAPI {
     }
 
     static func missingSelectors(on webView: WKWebView) -> [String] {
-        var missing = ["_inspector", "_mainFrame", "_drawsBackground", "_setDrawsBackground:", "_displayCaptureState"]
+        var missing = ["_inspector", "_mainFrame", "_drawsBackground", "_setDrawsBackground:", "_setBackgroundColor:", "_displayCaptureState"]
             .filter { !webView.responds(to: NSSelectorFromString($0)) }
         if !webView.configuration.preferences.responds(to: NSSelectorFromString("_setDeveloperExtrasEnabled:")) {
             missing.append("_setDeveloperExtrasEnabled:")

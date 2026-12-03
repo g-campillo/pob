@@ -871,6 +871,7 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
     private func applyPageColor() {
         pageColor.isHidden = tab == nil
         guard let tab else { return }
+        PrivateAPI.clearInsetFills(in: tab.webView) // `PageWebView` clears each fill as it arrives. This catches one shown again.
         pageColor.frame = NSRect(x: 0, y: 0, width: pageInset, height: contentView.bounds.height)
         pageColor.alphaValue = appearance.effective.pageAlpha
         pageColor.color = tab.pageColor

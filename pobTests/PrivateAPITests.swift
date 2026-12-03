@@ -36,4 +36,11 @@ import WebKit
     @Test func unknownPrivateKeysAreSkippedInsteadOfCrashing() {
         #expect(PrivateAPI.setValue(true, forKey: "madeUpKey", setter: "_setMadeUpKey:", on: NSObject()) == false)
     }
+    /// `PageColorTests.webKitsFillBesideThePageIsFoundAndMadeClear` is what notices WebKit renaming its fill.
+    @Test func aWebViewWithNoFillsIsLeftAlone() {
+        #expect(PrivateAPI.clearInsetFills(in: WKWebView(frame: .zero)) == 0)
+    }
+    @Test func theWebViewsBackgroundCanBeCleared() {
+        #expect(PrivateAPI.clearBackground(WKWebView(frame: .zero)))
+    }
 }

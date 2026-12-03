@@ -60,13 +60,14 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     /// A popup passes the configuration WebKit gave it, which keeps its link to the opener.
     init(profile: Profile, configuration: WKWebViewConfiguration? = nil) {
         self.profile = profile
-        webView = WKWebView(frame: .zero, configuration: configuration ?? Self.standardConfiguration(for: profile))
+        webView = PageWebView(frame: .zero, configuration: configuration ?? Self.standardConfiguration(for: profile))
         webView.isInspectable = true
         webView.allowsBackForwardNavigationGestures = true
         webView.allowsMagnification = true
         webView.underPageBackgroundColor = .clear // clear until a page commits, as the blank page is
         webView.autoresizingMask = [.width, .height]
         PrivateAPI.setDrawsBackground(webView, false)
+        PrivateAPI.clearBackground(webView) // the window's own color for the page shows beside it
         pageView.autoresizingMask = [.width, .height]
         pageView.addSubview(webView)
 

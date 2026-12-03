@@ -164,4 +164,83 @@ private func isClose(_ a: [Int], _ b: [Int], within tolerance: Int = 3) -> Bool 
         controller.perform(.closeTab)
         #expect(controller.pageColor.isHidden)
     }
+
+    // MARK: On screen
+
+    /// What the view's layers draw at x on its middle row, as sRGB bytes. The page's color and WebKit's inset fill are
+    /// layer backgrounds, which this draws as the screen shows them. The middle row reads the same whichever way up
+    /// the bitmap is.
+    private func pixel(atX x: CGFloat, in view: NSView) throws -> [Int] {
+        let layer = try #require(view.layer)
+        let width = Int(view.bounds.width), height = Int(view.bounds.height)
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        layer.render(in: context)
+        let data = try #require(context.data).assumingMemoryBound(to: UInt8.self)
+        let start = ((height / 2) * width + Int(x)) * 4
+        return (0..<4).map { Int(data[start + $0]) }
+    }
+
+    /// Polls for up to 3 s, because WebKit paints a page a little after its load finishes.
+    private func settles(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<30 {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return condition()
+    }
+
+    /// The window's content view, which draws through its layer.
+    private func contentView(of controller: WindowController) throws -> NSView {
+        let content = try #require(controller.window?.contentView)
+        if content.layer == nil { content.wantsLayer = true }
+        return content
+    }
+
+    @Test(.timeLimit(.minutes(1))) func webKitsFillBesideThePageIsFoundAndMadeClear() async throws {
+        let controller = onScreen()
+        defer { controller.close() }
+        let tab = try await page("<body style='background:#3c3'><p>x</p>", in: controller)
+        #expect(await settles { tab.webView.subviews.contains(where: PrivateAPI.isInsetFill) })
+        let fills = tab.webView.subviews.filter(PrivateAPI.isInsetFill)
+        #expect(!fills.isEmpty)
+        #expect(fills.allSatisfy { $0.alphaValue == 0 })
+    }
+    @Test(.timeLimit(.minutes(1))) func thePagesColorShowsUnderTheSlimAndPinnedRail() async throws {
+        let model = testAppearance()
+        model.toggleSnap() // opaque, so the color shows as it is
+        let controller = onScreen(model)
+        defer { controller.close() }
+        _ = try await page("<body style='background:#3c3'><p>x</p>", in: controller)
+        let content = try contentView(of: controller)
+        // x 66 lies between the slim rail's right edge (62) and the page's inset (70).
+        #expect(await settles { isClose((try? pixel(atX: 66, in: content)) ?? [], green, within: 6) })
+        #expect(await settles { isClose((try? pixel(atX: 600, in: content)) ?? [], green, within: 6) })
+        controller.perform(.toggleRail)
+        // x 252 lies between the pinned rail's right edge (248) and the page's inset (256).
+        #expect(await settles { isClose((try? pixel(atX: 252, in: content)) ?? [], green, within: 6) })
+        #expect(await settles { isClose((try? pixel(atX: 600, in: content)) ?? [], green, within: 6) })
+    }
+    @Test(.timeLimit(.minutes(1))) func withTransparencyTheStripLooksLikeThePage() async throws {
+        let controller = onScreen()
+        defer { controller.close() }
+        _ = try await page("<html style='background:#123'><p>x</p>", in: controller)
+        let content = try contentView(of: controller)
+        // Until the strip has the page's color, the backdrop shows at both places and they'd match for no reason.
+        #expect(await eventually { isClose(bytes(controller.pageColor.color), [17, 34, 51, 255]) })
+        #expect(await settles {
+            guard let strip = try? pixel(atX: 66, in: content), let page = try? pixel(atX: 600, in: content) else { return false }
+            return isClose(strip, page, within: 4)
+        })
+    }
+    @Test(.timeLimit(.minutes(1))) func aPageWithNoBackgroundStillPaintsWhite() async throws {
+        let model = testAppearance()
+        model.toggleSnap()
+        let controller = onScreen(model)
+        defer { controller.close() }
+        _ = try await page("<p>x</p>", in: controller)
+        let content = try contentView(of: controller)
+        #expect(await settles { isClose((try? pixel(atX: 600, in: content)) ?? [], white, within: 6) })
+        #expect(await settles { isClose((try? pixel(atX: 66, in: content)) ?? [], white, within: 6) })
+    }
 }
