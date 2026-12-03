@@ -39,6 +39,8 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
     let edgeStrip = EdgeStrip()
     /// Where the rail's width is headed. Its frame only gets there once the change ends.
     private var railIsWide = false
+    /// Where the rail is headed when the slim rail would have nothing to show: past the window's left edge, then hidden.
+    private var railIsGone = false
     private var railCloseTask: Task<Void, Never>?
     /// A background tab's picture, beside its row while the rail is wide.
     let previewCard = TabPreviewCard()
@@ -363,32 +365,47 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         contentView.layoutSubtreeIfNeeded()
     }
 
+    /// The slim rail shows the tabs' icons, so a window with none has no use for it. The wide rail still shows, for
+    /// the bookmarks, the profile, downloads and settings.
+    private var slimRailIsEmpty: Bool { !railState.isWide && tabs.isEmpty }
+
     func applyRailState(animated: Bool = true) {
         let isWide = railState.isWide
-        let changes = isWide != railIsWide
+        let isGone = slimRailIsEmpty
+        let changes = isWide != railIsWide || isGone != railIsGone
         railIsWide = isWide
+        railIsGone = isGone
         if !isWide { hidePreview() }
         setWindowButtonsVisible(isWide)
         updateNavigationPill() // the pill and the window buttons take turns in the corner
         applyPageStyle()
-        switcher.pageInset = isWide ? Rail.footprint : Rail.slimFootprint
+        switcher.pageInset = isWide ? Rail.footprint : isGone ? 0 : Rail.slimFootprint
         placePill()
         rail.setSlim(!isWide, animated: animated && Motion.isOn)
 
         let width = isWide ? Rail.width : Rail.slimWidth
+        // A rail with nothing to show waits past the window's left edge, so it slides out and back in.
+        let frame = NSRect(x: isGone ? -(width + Rail.inset) : Rail.inset, y: rail.frame.minY, width: width, height: rail.frame.height)
         guard animated, Motion.isOn else {
-            rail.frame.size.width = width // set directly, which also stops a change still running
+            rail.frame = frame // set directly, which also stops a change still running
             windowButtons.forEach { $0.alphaValue = 1 }
+            rail.isHidden = isGone
             return
         }
         guard changes else { return } // already on its way, and starting again would cut that change short
+        rail.isHidden = false
         if isWide {
             windowButtons.forEach { $0.alphaValue = 0 }
         }
-        Motion.animate(Motion.spring) {
-            rail.frame.size.width = width
+        // Only a change that ends gone hides the rail. One cut short by another reports its end too, at once.
+        let hide: (() -> Void)? = isGone ? { [weak self] in
+            guard let self, railIsGone else { return }
+            rail.isHidden = true
+        } : nil
+        Motion.animate(Motion.spring, {
+            rail.frame = frame
             windowButtons.forEach { $0.alphaValue = 1 }
-        }
+        }, completion: hide)
     }
 
     private var windowButtons: [NSButton] {
@@ -755,8 +772,10 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         rail.tabList.onNewTab = { [weak self] in self?.perform(.openSwitcher) }
         rail.tabList.onHoverChange = { [weak self] in self?.tabHovered($0) }
         tabs.onChange = { [weak self] in
-            self?.updateRailContents()
-            self?.onTabsChanged?()
+            guard let self else { return }
+            updateRailContents()
+            if slimRailIsEmpty != railIsGone { applyRailState() } // the first tab came, or the last one went
+            onTabsChanged?()
         }
         tabs.onLoadFinished = { [weak self] finished in
             guard let self, finished === tab else { return }
@@ -915,14 +934,14 @@ final class WindowController: NSWindowController, NSPopoverDelegate, NSWindowDel
         pill.showNotice(text)
     }
 
-    /// The pill's left edge, beside the slim rail or a pinned one.
+    /// The pill's left edge: beside the slim rail or a pinned one, or near the window's edge while the rail is gone.
     private lazy var pillLeading = pill.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12)
 
     /// A rail opened by hovering covers the pill's corner, so the pill waits it out. The slim rail and a pinned rail
-    /// leave the page beside them, and the pill works there.
+    /// leave the page beside them, and the pill works there. With the rail gone, the pill has the window's corner.
     private func placePill() {
-        let railWidth = railState.visibility == .pinned ? Rail.width : Rail.slimWidth
-        pillLeading.constant = Rail.inset + railWidth + 12
+        let besideRail = railState.visibility == .pinned ? Rail.inset + Rail.width : railIsGone ? 0 : Rail.inset + Rail.slimWidth
+        pillLeading.constant = besideRail + 12
         pill.isSuppressed = railState.visibility == .hover
     }
 

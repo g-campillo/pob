@@ -138,9 +138,9 @@ import Testing
     }
 
     /// A window far off every display, so the real pointer is never over its rail.
-    private func windowAwayFromThePointer() -> WindowController {
+    private func windowAwayFromThePointer(tabs count: Int = 1) -> WindowController {
         let tabs = TabManager(profile: .temporary(), keepsSpare: false)
-        tabs.newTab(nil, activate: true)
+        for _ in 0..<count { tabs.newTab(nil, activate: true) }
         let controller = WindowController(appearance: testAppearance(), tabs: tabs)
         controller.window?.setFrameOrigin(NSPoint(x: -20000, y: -20000))
         return controller
@@ -205,6 +205,77 @@ import Testing
         #expect(controller.rail.isSlim)
     }
 
+    // MARK: A window with no tabs
+
+    @Test func aWindowWithNoTabsHasNoRail() throws {
+        let controller = windowAwayFromThePointer(tabs: 0)
+        let window = try #require(controller.window)
+        #expect(controller.rail.isHidden)
+        #expect(controller.rail.frame.minX == -(Rail.slimWidth + Rail.inset))
+        #expect(controller.railState.visibility == .slim)
+        #expect(controller.switcher.pageInset == 0)
+        window.layoutIfNeeded()
+        #expect(controller.pill.frame.minX == 12)
+    }
+    @Test func closingTheLastTabTakesTheRailAway() {
+        let controller = windowAwayFromThePointer()
+        controller.perform(.closeTab)
+        #expect(controller.tabs.isEmpty)
+        #expect(controller.rail.isHidden)
+        #expect(controller.switcher.pageInset == 0)
+        #expect(controller.switcher.isOpen)
+    }
+    @Test func theFirstTabBringsTheSlimRailBack() throws {
+        let controller = windowAwayFromThePointer(tabs: 0)
+        let window = try #require(controller.window)
+        let content = try #require(window.contentView)
+        controller.tabs.newTab(nil, activate: true)
+        #expect(!controller.rail.isHidden)
+        #expect(controller.rail.isSlim)
+        #expect(controller.rail.frame == NSRect(x: Rail.inset, y: Rail.inset, width: Rail.slimWidth, height: content.bounds.height - 2 * Rail.inset))
+        #expect(controller.switcher.pageInset == Rail.slimFootprint)
+        #expect(controller.tab?.webView.obscuredContentInsets.left == Rail.slimFootprint)
+        window.layoutIfNeeded()
+        #expect(controller.pill.frame.minX == Rail.inset + Rail.slimWidth + 12)
+    }
+    @Test func reopeningAClosedTabBringsTheSlimRailBack() {
+        let controller = windowAwayFromThePointer()
+        controller.perform(.closeTab)
+        controller.perform(.reopenTab)
+        #expect(!controller.rail.isHidden)
+        #expect(controller.rail.frame.minX == Rail.inset)
+    }
+    @Test func restingInTheMarginOfAWindowWithNoTabsOpensTheRailUntilThePointerLeaves() async {
+        let controller = windowAwayFromThePointer(tabs: 0)
+        controller.edgeStrip.onDwell?()
+        #expect(controller.railState.visibility == .hover)
+        #expect(!controller.rail.isHidden)
+        #expect(!controller.rail.isSlim)
+        #expect(controller.rail.frame.minX == Rail.inset)
+        #expect(controller.rail.frame.width == Rail.width)
+        #expect(controller.switcher.pageInset == Rail.footprint)
+
+        controller.edgeStrip.onExit?()
+        #expect(await eventually { controller.rail.isHidden })
+        #expect(controller.railState.visibility == .slim)
+        #expect(controller.switcher.pageInset == 0)
+        #expect(controller.rail.frame.minX == -(Rail.slimWidth + Rail.inset))
+    }
+    @Test func aPinnedRailStaysWhenTheLastTabCloses() {
+        let controller = windowAwayFromThePointer()
+        controller.perform(.toggleRail)
+        controller.perform(.closeTab)
+        #expect(controller.tabs.isEmpty)
+        #expect(controller.railState.visibility == .pinned)
+        #expect(!controller.rail.isHidden)
+        #expect(controller.rail.frame.width == Rail.width)
+        #expect(controller.switcher.pageInset == Rail.footprint)
+
+        controller.perform(.toggleRail)
+        #expect(controller.rail.isHidden)
+        #expect(controller.switcher.pageInset == 0)
+    }
+
     // MARK: Smooth animations, where the width springs
 
     private func pinned() -> WindowController {
@@ -255,6 +326,32 @@ import Testing
         }
         try await Task.sleep(for: .milliseconds(500))
         #expect(controller.rail.frame.width == Rail.width)
+    }
+    /// On screen, far off to the side, because an animation's completion only fires in a window that's showing.
+    @Test func theRailSlidesOutBeforeItGoes() async {
+        let controller = windowAwayFromThePointer()
+        controller.window?.orderFrontRegardless()
+        defer { controller.close() }
+        withMotion(.smooth) {
+            controller.perform(.closeTab)
+            #expect(!controller.rail.isHidden) // still sliding
+        }
+        #expect(await eventually { controller.rail.isHidden })
+        #expect(controller.rail.frame.minX == -(Rail.slimWidth + Rail.inset))
+    }
+    /// The slide out is cut short, which reports its end at once, and that mustn't hide the rail coming back.
+    @Test func aTabArrivingMidSlideKeepsTheRail() async throws {
+        let controller = windowAwayFromThePointer()
+        controller.window?.orderFrontRegardless()
+        defer { controller.close() }
+        withMotion(.smooth) {
+            controller.perform(.closeTab)
+            controller.perform(.reopenTab)
+        }
+        try await Task.sleep(for: .milliseconds(700)) // both changes have ended by now
+        #expect(!controller.rail.isHidden)
+        #expect(controller.rail.frame.minX == Rail.inset)
+        #expect(controller.rail.frame.width == Rail.slimWidth)
     }
 
     // MARK: Bookmarks

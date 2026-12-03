@@ -1,5 +1,5 @@
 enum RailVisibility {
-    /// Only icons show, and the page sits beside them.
+    /// Only icons show, and the page sits beside them. A window with no tabs has none to show, so it hides the rail.
     case slim
     /// Wide, over the page, while the pointer or the address field needs it.
     case hover

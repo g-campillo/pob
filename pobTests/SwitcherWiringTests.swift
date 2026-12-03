@@ -1060,10 +1060,11 @@ private final class HeldHistory {
         #expect(controller.rail.suggestions.rows.contains { $0.section == "Bookmarks" })
         #expect(controller.rail.suggestions.selection == nil)
     }
-    /// ⌘L goes to the switcher in a window with no page, so the rail's own field is reached with a click.
-    /// That window always has the switcher up, so these start with it up.
+    /// ⌘L goes to the switcher in a window with no page, so the rail's own field is reached with a click, once the
+    /// pointer has opened the rail at the window's edge. That window always has the switcher up, so these start with it up.
     func clickAddress(typing text: String, in controller: WindowController) throws {
         controller.perform(.openSwitcher)
+        controller.edgeStrip.onDwell?()
         controller.window?.makeFirstResponder(controller.rail.addressField)
         try type(text, into: controller.rail.addressField)
     }
