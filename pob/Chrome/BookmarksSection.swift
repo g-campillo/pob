@@ -52,6 +52,15 @@ final class BookmarksSection: NSView, NSTableViewDataSource, NSTableViewDelegate
     private(set) lazy var addButton = iconButton("plus", label: "Add Bookmark", action: #selector(addPressed))
     /// What the list would like to be. Below the window's own size, so a short window can take some back.
     private(set) lazy var listHeight = scroll.heightAnchor.constraint(equalToConstant: 0)
+    /// In the slim rail the header shows only `slimToggleButton`, and each row only its icon. The title with its
+    /// chevron, Add and New Folder fade and take no clicks.
+    private(set) var isSlim = false
+    /// Opens and closes the section in the slim rail, where the header's title has faded.
+    private(set) lazy var slimToggleButton = HoverButton.slimIcon("bookmark", label: "Bookmarks", target: self, action: #selector(togglePressed))
+    /// What takes clicks in the slim rail: the bookmark icon and the rows.
+    var slimClickTargets: [NSView] { [slimToggleButton, scroll] }
+    /// What fades in the slim rail.
+    private var slimFaded: [NSView] { [toggleButton, newFolderButton, addButton] }
 
     private let table = ClickOnlyTable()
     private let scroll = NSScrollView()
@@ -107,6 +116,13 @@ final class BookmarksSection: NSView, NSTableViewDataSource, NSTableViewDelegate
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             scroll.topAnchor.constraint(equalTo: header.bottomAnchor),
             scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+        // Over the header's left end, in the column the tabs' icons share in the slim rail.
+        addSubview(slimToggleButton)
+        NSLayoutConstraint.activate([
+            slimToggleButton.leadingAnchor.constraint(equalTo: leadingAnchor),
+            slimToggleButton.topAnchor.constraint(equalTo: topAnchor),
+            slimToggleButton.heightAnchor.constraint(equalToConstant: Self.headerHeight),
         ])
         // Under the window's hold on its own size, or the window grows to fit the list instead of the list shrinking.
         listHeight.priority = NSLayoutConstraint.Priority(NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 10)
@@ -267,6 +283,44 @@ final class BookmarksSection: NSView, NSTableViewDataSource, NSTableViewDelegate
     @objc private func newFolderPressed() { onNewFolder?(newFolderButton) }
     @objc private func rowClicked() { clickRow(table.clickedRow, modifiers: NSApp.currentEvent?.modifierFlags ?? []) }
 
+    // MARK: The slim rail
+
+    /// A call that changes nothing does nothing, unless it isn't animated. That sets the end state directly, which
+    /// also stops a fade still running.
+    func setSlim(_ slim: Bool, animated: Bool) {
+        guard slim != isSlim || !animated else { return }
+        isSlim = slim
+        for index in 0..<table.numberOfRows {
+            (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? BookmarkCell)?.setSlim(slim, animated: animated)
+        }
+        let faded: CGFloat = slim ? 0 : 1
+        let fade = { [self] in
+            slimFaded.forEach { $0.alphaValue = faded }
+            slimToggleButton.alphaValue = 1 - faded
+        }
+        guard animated else {
+            fade()
+            slimToggleButton.isHidden = !slim
+            return
+        }
+        if slim { slimToggleButton.isHidden = false }
+        // Only a fade that ends wide hides the icon. One cut short by going slim again reports its end too, at once.
+        Motion.animate(slim ? Motion.fadeOut : Motion.fadeIn, fade) { [weak self] in
+            guard let self, !isSlim else { return }
+            slimToggleButton.isHidden = true
+        }
+    }
+
+    /// A screen reader skips what has faded in the slim rail, as clicks do. A control shows up as its cell.
+    override func accessibilityChildren() -> [Any]? {
+        let children = super.accessibilityChildren()
+        guard isSlim else { return children }
+        return children?.filter { child in
+            guard let view = child as? NSView ?? (child as? NSCell)?.controlView else { return true }
+            return !slimFaded.contains { view.isDescendant(of: $0) }
+        }
+    }
+
     // MARK: Right-click
 
     /// What a right-click on the row offers. Nothing below the rows.
@@ -346,6 +400,7 @@ final class BookmarksSection: NSView, NSTableViewDataSource, NSTableViewDelegate
         let view = tableView.makeView(withIdentifier: BookmarkCell.identifier, owner: nil) as? BookmarkCell ?? BookmarkCell()
         view.identifier = BookmarkCell.identifier
         view.configure(rows[row], favicons: favicons)
+        view.setSlim(isSlim, animated: false)
         return view
     }
 }
@@ -355,12 +410,19 @@ private final class BookmarkCell: NSView {
     static let identifier = NSUserInterfaceItemIdentifier("BookmarkCell")
     private static let inset: CGFloat = 8
     private static let indent: CGFloat = 16
+    /// In the slim rail the 16 pt tile centers in a slim tab's 34 pt fill, which puts it on the tabs' icons.
+    static let slimInset = (TabListView.slimFillWidth - 16) / 2
 
     private let fill = ActiveFill()
     private let tile = NSImageView()
     private let label = NSTextField(labelWithString: "")
     private let chevron = NSImageView()
     private lazy var tileLeading = tile.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.inset)
+    private var isSlim = false
+    /// A bookmark in an open folder sits further in, except in the slim rail.
+    private var isIndented = false
+    private lazy var fillTrailing = fill.trailingAnchor.constraint(equalTo: trailingAnchor)
+    private lazy var slimFillWidth = fill.widthAnchor.constraint(equalToConstant: TabListView.slimFillWidth)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -380,7 +442,7 @@ private final class BookmarkCell: NSView {
         }
         NSLayoutConstraint.activate([
             fill.leadingAnchor.constraint(equalTo: leadingAnchor),
-            fill.trailingAnchor.constraint(equalTo: trailingAnchor),
+            fillTrailing,
             fill.topAnchor.constraint(equalTo: topAnchor),
             fill.bottomAnchor.constraint(equalTo: bottomAnchor),
             tileLeading,
@@ -408,7 +470,8 @@ private final class BookmarkCell: NSView {
             label.stringValue = name
             chevron.image = BookmarksSection.chevron(open: isOpen)
             chevron.isHidden = false
-            tileLeading.constant = Self.inset
+            isIndented = false
+            placeTile()
             toolTip = nil
             setAccessibilityLabel(name)
         case .bookmark(let bookmark, let inFolder):
@@ -417,9 +480,39 @@ private final class BookmarkCell: NSView {
             tile.contentTintColor = nil
             label.stringValue = bookmark.title
             chevron.isHidden = true
-            tileLeading.constant = inFolder ? Self.inset + Self.indent : Self.inset
+            isIndented = inFolder
+            placeTile()
             toolTip = bookmark.url.absoluteString // the address tells apart two with the same name
             setAccessibilityLabel(bookmark.title)
+        }
+    }
+
+    private func placeTile() {
+        tileLeading.constant = isSlim ? Self.slimInset : isIndented ? Self.inset + Self.indent : Self.inset
+    }
+
+    /// Only the icon shows. The name and the chevron fade, and the fill and the tile move at once to the icon column.
+    func setSlim(_ slim: Bool, animated: Bool) {
+        guard slim != isSlim || !animated else { return }
+        isSlim = slim
+        // Off before on, so the two widths are never both required.
+        if slim {
+            fillTrailing.isActive = false
+            slimFillWidth.isActive = true
+        } else {
+            slimFillWidth.isActive = false
+            fillTrailing.isActive = true
+        }
+        placeTile()
+        let alpha: CGFloat = slim ? 0 : 1
+        if animated {
+            Motion.animate(slim ? Motion.fadeOut : Motion.fadeIn) {
+                label.alphaValue = alpha
+                chevron.alphaValue = alpha
+            }
+        } else {
+            label.alphaValue = alpha
+            chevron.alphaValue = alpha
         }
     }
 

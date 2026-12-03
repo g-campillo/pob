@@ -40,6 +40,24 @@ func accessibleRows(of table: NSTableView) -> [(label: String?, isSelected: Bool
     }
 }
 
+/// The views behind what a screen reader reaches from the view, walking each element's children as it does. It
+/// starts from a view that holds the view, as a window does. A control shows up as its cell.
+@MainActor func accessibleViews(in view: NSView) -> [NSView] {
+    func children(of element: Any) -> [Any] {
+        let attribute = NSAccessibility.Attribute.children.rawValue
+        return (element as? NSObject)?.perform(NSSelectorFromString("accessibilityAttributeValue:"), with: attribute)?.takeUnretainedValue() as? [Any] ?? []
+    }
+    func views(under element: Any) -> [NSView] {
+        children(of: element).flatMap { child in
+            [child as? NSView ?? (child as? NSCell)?.controlView].compactMap { $0 } + views(under: child)
+        }
+    }
+    let holder = NSView(frame: view.frame)
+    holder.addSubview(view)
+    defer { view.removeFromSuperview() }
+    return views(under: holder)
+}
+
 /// Polls for up to a second.
 func eventually(_ condition: () async -> Bool) async -> Bool {
     for _ in 0..<100 {

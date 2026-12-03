@@ -291,23 +291,6 @@ import Testing
     private func tabTable(in rail: Rail) throws -> NSTableView {
         try #require(rail.tabList.subviewsDeep.compactMap { $0 as? NSTableView }.first)
     }
-    /// The views behind what a screen reader reaches from the rail, walking each element's children as it does. It
-    /// starts from a view that holds the rail, as a window does. A control shows up as its cell.
-    private func accessibleViews(in rail: Rail) -> [NSView] {
-        func children(of element: Any) -> [Any] {
-            let attribute = NSAccessibility.Attribute.children.rawValue
-            return (element as? NSObject)?.perform(NSSelectorFromString("accessibilityAttributeValue:"), with: attribute)?.takeUnretainedValue() as? [Any] ?? []
-        }
-        func views(under element: Any) -> [NSView] {
-            children(of: element).flatMap { child in
-                [child as? NSView ?? (child as? NSCell)?.controlView].compactMap { $0 } + views(under: child)
-            }
-        }
-        let holder = NSView(frame: rail.frame)
-        holder.addSubview(rail)
-        defer { rail.removeFromSuperview() }
-        return views(under: holder)
-    }
 
     @Test func theSlimRailsSizes() {
         #expect(Rail.slimFootprint == 70)

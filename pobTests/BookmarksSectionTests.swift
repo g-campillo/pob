@@ -320,4 +320,141 @@ import Testing
         #expect(!scroll.isHidden)
         #expect(section.listHeight.constant == 60)
     }
+
+    // MARK: The slim rail
+
+    private func parts(of row: NSView) throws -> (tile: NSImageView, label: NSTextField, fill: ActiveFill) {
+        (
+            try #require(row.subviews.compactMap { $0 as? NSImageView }.first),
+            try #require(row.subviews.compactMap { $0 as? NSTextField }.first),
+            try #require(row.subviews.compactMap { $0 as? ActiveFill }.first)
+        )
+    }
+    private func tileMiddle(of row: NSView) throws -> CGFloat {
+        let tile = try parts(of: row).tile
+        return row.convert(tile.bounds, from: tile).midX
+    }
+
+    @Test func theSlimLookShowsEachRowAsItsIconInTheIconColumn() throws {
+        let section = showing(folders: ["Work"], bookmarks: [a, w1])
+        section.setExpanded(true, animated: false)
+        section.clickRow(0) // the rows are Work, Payroll in Work, Aardvark
+        section.setSlim(true, animated: false)
+        for index in 0..<3 {
+            let row = try rowView(index, in: section)
+            row.layoutSubtreeIfNeeded()
+            let (_, label, fill) = try parts(of: row)
+            #expect(abs(try tileMiddle(of: row) - TabListView.slimFillWidth / 2) <= 0.5)
+            #expect(label.alphaValue == 0)
+            #expect(fill.frame.minX == 0)
+            #expect(fill.frame.width == TabListView.slimFillWidth)
+        }
+        let folderChevron = try #require(try rowView(0, in: section).subviews.compactMap { $0 as? NSImageView }.dropFirst().first)
+        #expect(folderChevron.alphaValue == 0)
+
+        section.setSlim(false, animated: false)
+        var middles: [CGFloat] = []
+        for index in 0..<3 {
+            let row = try rowView(index, in: section)
+            row.layoutSubtreeIfNeeded()
+            let (_, label, fill) = try parts(of: row)
+            middles.append(try tileMiddle(of: row))
+            #expect(label.alphaValue == 1)
+            #expect(fill.frame.width == row.bounds.width)
+        }
+        #expect(middles == [16, 32, 16])
+    }
+    @Test func aRowThatComesInWhileSlimIsSlimToo() throws {
+        let section = showing(bookmarks: [a])
+        section.setSlim(true, animated: false)
+        section.setExpanded(true, animated: false)
+        let row = try rowView(0, in: section)
+        row.layoutSubtreeIfNeeded()
+        #expect(try parts(of: row).label.alphaValue == 0)
+        #expect(abs(try tileMiddle(of: row) - 17) <= 0.5)
+    }
+    @Test func theSlimHeaderShowsOnlyTheBookmarkIcon() {
+        let section = showing(bookmarks: [a])
+        let icon = section.slimToggleButton
+        let faded: [NSView] = [section.toggleButton, section.addButton, section.newFolderButton]
+        #expect(icon.isHidden)
+        #expect(faded.allSatisfy { $0.alphaValue == 1 })
+
+        section.setSlim(true, animated: false)
+        #expect(!icon.isHidden)
+        #expect(icon.alphaValue == 1)
+        #expect(faded.allSatisfy { $0.alphaValue == 0 })
+        section.layoutSubtreeIfNeeded()
+        #expect(icon.frame.minX == 0)
+        #expect(icon.frame.width == TabListView.slimFillWidth)
+        #expect(icon.frame.height == BookmarksSection.headerHeight)
+        #expect(abs(icon.frame.midY - section.convert(section.toggleButton.bounds, from: section.toggleButton).midY) <= 0.5)
+
+        section.setSlim(false, animated: false)
+        #expect(icon.isHidden)
+        #expect(faded.allSatisfy { $0.alphaValue == 1 })
+    }
+    @Test func theBookmarkIconOpensAndClosesTheSection() throws {
+        let section = showing(bookmarks: [a])
+        let scroll = try scroll(in: section)
+        section.setSlim(true, animated: false)
+        section.slimToggleButton.performClick(nil)
+        #expect(section.isExpanded)
+        #expect(!scroll.isHidden)
+
+        section.slimToggleButton.performClick(nil)
+        #expect(!section.isExpanded)
+        #expect(scroll.isHidden)
+    }
+    @Test func slimClickTargetsAreTheIconAndTheList() throws {
+        let section = showing(bookmarks: [a])
+        let scroll = try scroll(in: section)
+        let targets = section.slimClickTargets
+        #expect(targets.count == 2)
+        #expect(targets.first === section.slimToggleButton)
+        #expect(targets.last === scroll)
+    }
+    @Test func theSlimLookHidesTheFadedHeaderFromVoiceOver() throws {
+        let section = showing(bookmarks: [a])
+        section.setExpanded(true, animated: false)
+        let table = try table(in: section)
+        let faded: [NSView] = [section.toggleButton, section.addButton, section.newFolderButton]
+        func isReached(_ view: NSView, in reached: [NSView]) -> Bool { reached.contains { $0 === view } }
+
+        section.setSlim(true, animated: false)
+        let slim = accessibleViews(in: section)
+        #expect(isReached(section.slimToggleButton, in: slim))
+        #expect(isReached(table, in: slim))
+        #expect(faded.filter { isReached($0, in: slim) } == [])
+        section.layoutSubtreeIfNeeded()
+        #expect(accessibleRows(of: table).map(\.label) == ["Aardvark"])
+
+        section.setSlim(false, animated: false)
+        let wide = accessibleViews(in: section)
+        #expect(faded.allSatisfy { isReached($0, in: wide) })
+        #expect(!isReached(section.slimToggleButton, in: wide))
+    }
+    @Test func withMotionWideningHidesTheIconOnceItHasFaded() async throws {
+        let (window, section) = try inWindow(bookmarks: [a])
+        defer { window.close() }
+        section.setSlim(true, animated: false)
+        withMotion(.smooth) {
+            section.setSlim(false, animated: true)
+            #expect(!section.slimToggleButton.isHidden)
+        }
+        #expect(await eventually { section.slimToggleButton.isHidden })
+    }
+    /// The widening's completion still comes, cut short, and must leave the icon to the slim look that followed.
+    @Test func withMotionGoingSlimAgainMidFadeKeepsTheIcon() async throws {
+        let (window, section) = try inWindow(bookmarks: [a])
+        defer { window.close() }
+        section.setSlim(true, animated: false)
+        withMotion(.smooth) {
+            section.setSlim(false, animated: true)
+            section.setSlim(true, animated: true)
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!section.slimToggleButton.isHidden)
+        #expect(section.slimToggleButton.alphaValue == 1)
+    }
 }
