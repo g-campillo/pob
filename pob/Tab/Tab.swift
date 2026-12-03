@@ -101,6 +101,18 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         return url
     }
 
+    /// What the rail says about this page's connection. A host whose bad certificate the user allowed is trusted
+    /// whatever certificate it shows, so its pages never count as secure.
+    var security: SiteSecurity {
+        let url = webView.url
+        return SiteSecurity(
+            url: url,
+            hasOnlySecureContent: webView.hasOnlySecureContent,
+            certificateWasAllowed: url?.host().map { profile.siteSettings[$0].allowsInvalidCertificate == true } ?? false,
+            isErrorPage: isShowingErrorPage
+        )
+    }
+
     /// What the page shows now, `width` points wide, for the rail's preview card. Nil for a page with nothing loaded.
     /// It starts at once, so it catches the page as its tab steps down. WebKit paints it in the page's own process,
     /// so it still arrives after the page has left the window.
@@ -167,6 +179,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
             webView.observe(\.title) { [weak self] _, _ in self?.stateChanged() },
             webView.observe(\.canGoBack) { [weak self] _, _ in self?.stateChanged() },
             webView.observe(\.canGoForward) { [weak self] _, _ in self?.stateChanged() },
+            webView.observe(\.hasOnlySecureContent) { [weak self] _, _ in self?.stateChanged() },
             webView.observe(\.estimatedProgress) { [weak self] _, _ in self?.progressChanged() },
             webView.observe(\.isLoading) { [weak self] _, _ in self?.progressChanged() },
         ]
@@ -282,6 +295,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
         if webView.url?.host() != unblockedHost { unblockedHost = nil }
         if retryURL != webView.url { retryURL = nil } // the tab moved on. A 401 body commits at the same address, so it keeps its retry
         refusedHosts = []
+        stateChanged() // the error page flag is part of what the window shows, and an error page keeps the address
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
