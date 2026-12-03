@@ -37,17 +37,36 @@ private func isClose(_ a: [Int], _ b: [Int], within tolerance: Int = 3) -> Bool 
         return controller
     }
 
+    /// A window with one tab, on screen far off every display, so WebKit lays out and paints its page. A page in no
+    /// window that shows sometimes never reports its color: WebKit leaves the system's background color there.
+    private func onScreen(_ model: AppearanceModel = testAppearance()) -> WindowController {
+        let controller = window(model)
+        controller.window?.orderFrontRegardless()
+        return controller
+    }
+
+    /// The window's tab, with this page loaded at https://localhost/.
+    private func page(_ html: String, in controller: WindowController) async throws -> Tab {
+        let tab = try #require(controller.tab)
+        await finishLoading(tab) { tab.webView.loadHTMLString(html, baseURL: https) }
+        return tab
+    }
+
     // MARK: What a page reports
 
     @Test func aFreshTabHasNoColor() {
         #expect(bytes(Tab(profile: .temporary()).pageColor) == clear)
     }
-    @Test(.timeLimit(.minutes(1))) func aPageReportsItsOwnBackground() async {
-        let tab = await tabWith(html: "<body style='background:#3c3'><p>x</p>")
+    @Test(.timeLimit(.minutes(1))) func aPageReportsItsOwnBackground() async throws {
+        let controller = onScreen()
+        defer { controller.close() }
+        let tab = try await page("<body style='background:#3c3'><p>x</p>", in: controller)
         #expect(await eventually { isClose(bytes(tab.pageColor), green) })
     }
-    @Test(.timeLimit(.minutes(1))) func aPageWithNoBackgroundReportsTheWhiteWebKitPaintsIt() async {
-        let tab = await tabWith(html: "<p>x</p>")
+    @Test(.timeLimit(.minutes(1))) func aPageWithNoBackgroundReportsTheWhiteWebKitPaintsIt() async throws {
+        let controller = onScreen()
+        defer { controller.close() }
+        let tab = try await page("<p>x</p>", in: controller)
         #expect(await eventually { isClose(bytes(tab.pageColor), white) })
     }
     @Test(.timeLimit(.minutes(1))) func theBlankPageStaysClear() async {
@@ -55,8 +74,10 @@ private func isClose(_ a: [Int], _ b: [Int], within tolerance: Int = 3) -> Bool 
         await finishLoading(tab) { tab.load(.url(URL(string: "about:blank")!)) }
         #expect(await eventually { bytes(tab.pageColor) == clear })
     }
-    @Test(.timeLimit(.minutes(1))) func theColorFollowsThePageThroughNavigations() async {
-        let tab = await tabWith(html: "<body style='background:#3c3'><p>x</p>")
+    @Test(.timeLimit(.minutes(1))) func theColorFollowsThePageThroughNavigations() async throws {
+        let controller = onScreen()
+        defer { controller.close() }
+        let tab = try await page("<body style='background:#3c3'><p>x</p>", in: controller)
         #expect(await eventually { isClose(bytes(tab.pageColor), green) })
         await finishLoading(tab) { tab.load(.url(URL(string: "about:blank")!)) }
         #expect(await eventually { bytes(tab.pageColor) == clear })
@@ -64,9 +85,15 @@ private func isClose(_ a: [Int], _ b: [Int], within tolerance: Int = 3) -> Bool 
         #expect(await eventually { isClose(bytes(tab.pageColor), red) })
     }
     @Test(.timeLimit(.minutes(1))) func aScriptChangingTheBackgroundTellsTheWindow() async throws {
-        let tab = await tabWith(html: "<p>x</p>")
+        let controller = onScreen()
+        defer { controller.close() }
+        let tab = try await page("<p>x</p>", in: controller)
         var changes = 0
-        tab.onStateChange = { changes += 1 }
+        let previous = tab.onStateChange // the tab list's own, which tells the window
+        tab.onStateChange = {
+            previous?()
+            changes += 1
+        }
         _ = try await tab.webView.evaluateJavaScript("document.body.style.background = '#c33'; 1")
         #expect(await eventually { isClose(bytes(tab.pageColor), red) })
         #expect(changes > 0)
